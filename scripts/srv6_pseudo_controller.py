@@ -2,7 +2,7 @@
 """Interactive pseudo-controller for ad hoc SRv6 L3VPN services.
 
 This is a standalone operator tool. It provisions one additional VRF service on
-top of an already-running lab by driving `pe1`, `pe2`, `c1` and `c2` configuration over
+top of an already-running lab by driving `pe11`, `pe12`, `c1` and `c2` configuration over
 `docker exec`, Linux plumbing (VLAN subinterface + VRF device) via `sh`, and FRR
 state (interface addressing, a static uDT4/uDT6/uDT46 SID, and the static SRv6 routes
 that steer traffic down an operator-chosen path) via `vtysh`.
@@ -31,15 +31,15 @@ LAB_NAME = "clab-frr-srv6"
 # Lab short name -> container name. Short names are what the rest of this module
 # passes around; the mapping is applied only at the docker boundary.
 CONTAINERS = {
-    "pe1": f"{LAB_NAME}-pe1",
-    "pe2": f"{LAB_NAME}-pe2",
+    "pe11": f"{LAB_NAME}-pe11",
+    "pe12": f"{LAB_NAME}-pe12",
     "c1": f"{LAB_NAME}-c1",
     "c2": f"{LAB_NAME}-c2",
 }
 
 # Each PE serves exactly one client container in this lab (see lab.yml). Iterating
 # this also gives the set of PEs to probe for already-allocated resources.
-PE_TO_CLIENT = {"pe1": "c1", "pe2": "c2"}
+PE_TO_CLIENT = {"pe11": "c1", "pe12": "c2"}
 
 # Run on each PE to collect the state the next_* allocators gather for what is
 # already in use.
@@ -52,17 +52,24 @@ SRV6_BLOCK = "fcdd:dd00"
 LOCATOR_NAME = "MAIN"
 
 NODE_USID_IDS = {
-    "pe1": "101",
     "p1": "102",
     "p2": "103",
     "p3": "104",
     "p4": "105",
-    "pe2": "106",
+    "p5": "106",
+    "p6": "107",
+    "pe11": "111",
+    "pe12": "112",
 }
 
 # Only the P routers may appear in a transit path; the PEs are implied as the
 # endpoints.
-CORE_NODES = {"p1", "p2", "p3", "p4"}
+CORE_NODES = {"p1", "p2", "p3", "p4", "p5", "p6"}
+
+# A /128 carrier holds six 16-bit uSIDs after the 32-bit block, and the egress PE
+# plus the function always take two of them, leaving four for transit hops.
+# Longer paths exist in the graph but cannot be encoded in a single carrier.
+MAX_TRANSIT_HOPS = 4
 
 # Address-family mode -> the SRv6 decapsulation endpoint behavior the egress PE
 # binds to the service SID. Also the menu of modes offered to the operator.
@@ -72,12 +79,14 @@ AF_MODES = tuple(AF_BEHAVIORS)
 # Physical link map from lab.yml, used to reject paths that ask for a hop which
 # does not exist.
 ADJACENCY = {
-    "pe1": {"p1"},
-    "p1": {"pe1", "p2", "p3", "rrv6"},
-    "p2": {"p1", "p4", "bdr1"},
-    "p3": {"p1", "p4"},
-    "p4": {"p2", "p3", "pe2"},
-    "pe2": {"p4"},
+    "pe11": {"p1", "p4"},
+    "p1": {"pe11", "p2", "p4", "rr14"},
+    "p2": {"p1", "p3", "p5"},
+    "p3": {"p2", "p6", "pe12", "bdr13"},
+    "p4": {"pe11", "p1", "p5"},
+    "p5": {"p2", "p4", "p6"},
+    "p6": {"p3", "p5", "pe12"},
+    "pe12": {"p3", "p6"},
 }
 
 # A VRF name becomes a Linux device name via `ip link add dev <name> type vrf`,
@@ -105,9 +114,9 @@ T = TypeVar("T")
 class ServiceDefinition:
     """Everything needed to render the command set for one new VRF service.
 
-    Subnets come in pe1/pe2 pairs so each PE-to-client link gets its own subnet,
+    Subnets come in pe11/pe12 pairs so each PE-to-client link gets its own subnet,
     with the first address on the PE and the second on the client. The `forward_segment`
-    steers pe1 -> pe2 and `reverse_segment` steers pe2 -> pe1; both terminate in the same
+    steers pe11 -> pe12 and `reverse_segment` steers pe12 -> pe11; both terminate in the same
     `function_id`, since each PE installs that function under its own locator.
     """
 
@@ -117,10 +126,10 @@ class ServiceDefinition:
     use_h_encaps_red: bool
     table_id: int
     function_id: str
-    pe1_ipv4_subnet: ipaddress.IPv4Network
-    pe2_ipv4_subnet: ipaddress.IPv4Network
-    pe1_ipv6_subnet: ipaddress.IPv6Network
-    pe2_ipv6_subnet: ipaddress.IPv6Network
+    pe11_ipv4_subnet: ipaddress.IPv4Network
+    pe12_ipv4_subnet: ipaddress.IPv4Network
+    pe11_ipv6_subnet: ipaddress.IPv6Network
+    pe12_ipv6_subnet: ipaddress.IPv6Network
     forward_core_nodes: list[str]
     reverse_core_nodes: list[str]
     forward_segment: str
@@ -267,25 +276,28 @@ def parse_vlan_id(value: str) -> int:
 
 
 def transit_paths(source: str, destination: str) -> list[list[str]]:
-    """Enumerate every loop-free core path from `source` to `destination`.
+    """Enumerate every loop-free core path from `source` to `destination` that fits in one carrier.
 
     Returns just the P routers traversed; the PE endpoints are implied and left
-    out, matching what build_segment expects. The topology is tiny -- two paths
-    each way, since pe1 only reaches p1 and pe2 only reaches p4 -- so a plain
-    depth-first walk of ADJACENCY is exhaustive, and enumerating up front is what
-    lets the operator pick a path instead of typing one to be validated.
+    out, matching what build_segment expects. The core is small enough that a
+    plain depth-first walk of ADJACENCY is exhaustive, and enumerating up front is
+    what lets the operator pick a path instead of typing one to be validated.
+
+    Paths longer than MAX_TRANSIT_HOPS are dropped, since build_segment would
+    otherwise produce an address with more than eight 16-bit groups. The rest are
+    sorted shortest first (ties by name), so the menu default is a shortest path.
     """
     paths: list[list[str]] = []
 
     def walk(node: str, visited: tuple[str, ...], core_nodes: list[str]) -> None:
-        for neighbor in sorted(ADJACENCY[node]):
+        for neighbor in ADJACENCY[node]:
             if neighbor == destination:
                 paths.append(core_nodes)
-            elif neighbor in CORE_NODES and neighbor not in visited:
+            elif neighbor in CORE_NODES and neighbor not in visited and len(core_nodes) < MAX_TRANSIT_HOPS:
                 walk(neighbor, visited + (neighbor,), core_nodes + [neighbor])
 
     walk(source, (source,), [])
-    return paths
+    return sorted(paths, key=lambda path: (len(path), path))
 
 
 def ensure_containers_running(containers: Iterable[str]) -> None:
@@ -307,8 +319,8 @@ def get_existing_pe_runtime() -> str:
     every resource allocated here is shared between them (the same table ID, the
     same SID function (installed under each node's own locator), and one half of
     each subnet pair). A combined view can only widen the used-set, so it can never
-    hand out something already in service on either PE. Probing pe2 as well is
-    what catches configuration applied to pe2 out of band, which pe1's state would
+    hand out something already in service on either PE. Probing pe12 as well is
+    what catches configuration applied to pe12 out of band, which pe11's state would
     otherwise never reveal.
     """
     return "\n".join(docker_exec(CONTAINERS[pe], PROBE_COMMAND).stdout for pe in PE_TO_CLIENT)
@@ -353,7 +365,7 @@ def next_function_id(runtime_text: str) -> str:
 
 
 def next_ipv4_pair(runtime_text: str) -> tuple[ipaddress.IPv4Network, ipaddress.IPv4Network]:
-    """Return the next free (pe1, pe2) IPv4 /30 pair from 10.10.1.x / 10.10.2.x.
+    """Return the next free (pe11, pe12) IPv4 /30 pair from 10.10.1.x / 10.10.2.x.
 
     Both sides share the same fourth-octet offset, so RED is .0 on each PE, BLUE
     is .4, and new services continue in steps of four.
@@ -372,7 +384,7 @@ def next_ipv4_pair(runtime_text: str) -> tuple[ipaddress.IPv4Network, ipaddress.
 
 
 def next_ipv6_pair(runtime_text: str) -> tuple[ipaddress.IPv6Network, ipaddress.IPv6Network]:
-    """Return the next free (pe1, pe2) IPv6 /64 pair from 2001:c0de:10:X::/64.
+    """Return the next free (pe11, pe12) IPv6 /64 pair from 2001:c0de:10:X::/64.
 
     Unlike IPv4 the two sides take consecutive subnet IDs (RED is 1 and 2, BLUE
     is 3 and 4), so this walks forward until both halves of a pair are free.
@@ -396,11 +408,16 @@ def next_ipv6_pair(runtime_text: str) -> tuple[ipaddress.IPv6Network, ipaddress.
 
 
 def build_segment(nodes: list[str], remote_pe: str, function_id: str) -> str:
-    """Encode a uSID segment list: SRv6 block, one uSID per transit hop, then the egress PE and its function."""
-    ids = [NODE_USID_IDS[n] for n in nodes]
-    ids.append(NODE_USID_IDS[remote_pe])
-    ids.append(function_id)
-    return f"{SRV6_BLOCK}:{':'.join(ids)}::"
+    """Encode a uSID segment list: SRv6 block, one uSID per transit hop, then the egress PE and its function.
+
+    The trailing `::` zero-fill is only valid while there are groups left to fill;
+    a path of MAX_TRANSIT_HOPS uses all eight and must be written without it.
+    """
+    groups = SRV6_BLOCK.split(":") + [NODE_USID_IDS[n] for n in nodes]
+    groups.append(NODE_USID_IDS[remote_pe])
+    groups.append(function_id)
+    address = ":".join(groups)
+    return address if len(groups) == 8 else f"{address}::"
 
 
 def route_commands(service: ServiceDefinition, pe: str) -> list[str]:
@@ -411,16 +428,16 @@ def route_commands(service: ServiceDefinition, pe: str) -> list[str]:
     to the operator.
     """
     encap = " encap-behavior H_Encaps_Red" if service.use_h_encaps_red else ""
-    if pe == "pe1":
+    if pe == "pe11":
         ipv4_remote, ipv6_remote, segment = (
-            service.pe2_ipv4_subnet,
-            service.pe2_ipv6_subnet,
+            service.pe12_ipv4_subnet,
+            service.pe12_ipv6_subnet,
             service.forward_segment,
         )
     else:
         ipv4_remote, ipv6_remote, segment = (
-            service.pe1_ipv4_subnet,
-            service.pe1_ipv6_subnet,
+            service.pe11_ipv4_subnet,
+            service.pe11_ipv6_subnet,
             service.reverse_segment,
         )
 
@@ -452,11 +469,11 @@ def linux_pe_commands(service: ServiceDefinition) -> list[str]:
 def linux_client_commands(service: ServiceDefinition, client: str) -> list[str]:
     """VLAN subinterface, addressing and a route to the far-end subnet on a client."""
     if client == "c1":
-        local_ipv4, remote_ipv4 = service.pe1_ipv4_subnet, service.pe2_ipv4_subnet
-        local_ipv6, remote_ipv6 = service.pe1_ipv6_subnet, service.pe2_ipv6_subnet
+        local_ipv4, remote_ipv4 = service.pe11_ipv4_subnet, service.pe12_ipv4_subnet
+        local_ipv6, remote_ipv6 = service.pe11_ipv6_subnet, service.pe12_ipv6_subnet
     else:
-        local_ipv4, remote_ipv4 = service.pe2_ipv4_subnet, service.pe1_ipv4_subnet
-        local_ipv6, remote_ipv6 = service.pe2_ipv6_subnet, service.pe1_ipv6_subnet
+        local_ipv4, remote_ipv4 = service.pe12_ipv4_subnet, service.pe11_ipv4_subnet
+        local_ipv6, remote_ipv6 = service.pe12_ipv6_subnet, service.pe11_ipv6_subnet
 
     commands = [
         f"ip link add name eth1.{service.vlan_id} link eth1 type vlan id {service.vlan_id}",
@@ -483,8 +500,8 @@ def frr_pe_commands(service: ServiceDefinition, pe: str) -> list[str]:
     the node's own locator, and finally adds the steered routes.
     """
     sid = f"{SRV6_BLOCK}:{NODE_USID_IDS[pe]}:{service.function_id}::/64"
-    local_ipv4 = service.pe1_ipv4_subnet if pe == "pe1" else service.pe2_ipv4_subnet
-    local_ipv6 = service.pe1_ipv6_subnet if pe == "pe1" else service.pe2_ipv6_subnet
+    local_ipv4 = service.pe11_ipv4_subnet if pe == "pe11" else service.pe12_ipv4_subnet
+    local_ipv6 = service.pe11_ipv6_subnet if pe == "pe11" else service.pe12_ipv6_subnet
 
     commands = [
         "configure terminal",
@@ -521,10 +538,10 @@ VLAN: {service.vlan_id}
 AF mode: {service.af_mode}
 VRF table: {service.table_id}
 SID function: {service.function_id}
-PE1 IPv4 subnet: {service.pe1_ipv4_subnet}
-PE2 IPv4 subnet: {service.pe2_ipv4_subnet}
-PE1 IPv6 subnet: {service.pe1_ipv6_subnet}
-PE2 IPv6 subnet: {service.pe2_ipv6_subnet}
+PE11 IPv4 subnet: {service.pe11_ipv4_subnet}
+PE12 IPv4 subnet: {service.pe12_ipv4_subnet}
+PE11 IPv6 subnet: {service.pe11_ipv6_subnet}
+PE12 IPv6 subnet: {service.pe12_ipv6_subnet}
 Forward core nodes: {','.join(service.forward_core_nodes)}
 Reverse core nodes: {','.join(service.reverse_core_nodes)}
 Forward segment: {service.forward_segment}
@@ -536,7 +553,7 @@ Use H_Encaps_Red: {service.use_h_encaps_red}"""
 def apply_shell_commands(node: str, commands: list[str], dry_run: bool) -> None:
     """Echo and, unless dry running, execute shell commands on `node` one at a time.
 
-    `node` is a lab short name ("pe1", "c1"); CONTAINERS maps it to the container
+    `node` is a lab short name ("pe11", "c1"); CONTAINERS maps it to the container
     at the docker boundary so the echoed transcript stays readable.
     """
     for command in commands:
@@ -568,16 +585,16 @@ def build_service_definition() -> ServiceDefinition:
     use_h_encaps_red = yes_no("Use encap-behavior H_Encaps_Red?", default=False)
 
     forward_core_nodes = choose(
-        "Forward transit path from pe1 to pe2", transit_paths("pe1", "pe2"), label=",".join
+        "Forward transit path from pe11 to pe12", transit_paths("pe11", "pe12"), label=",".join
     )
     reverse_core_nodes = choose(
-        "Reverse transit path from pe2 to pe1", transit_paths("pe2", "pe1"), label=",".join
+        "Reverse transit path from pe12 to pe11", transit_paths("pe12", "pe11"), label=",".join
     )
 
     table_id = next_table_id(runtime)
     function_id = next_function_id(runtime)
-    pe1_ipv4_subnet, pe2_ipv4_subnet = next_ipv4_pair(runtime)
-    pe1_ipv6_subnet, pe2_ipv6_subnet = next_ipv6_pair(runtime)
+    pe11_ipv4_subnet, pe12_ipv4_subnet = next_ipv4_pair(runtime)
+    pe11_ipv6_subnet, pe12_ipv6_subnet = next_ipv6_pair(runtime)
 
     return ServiceDefinition(
         vrf_name=vrf_name,
@@ -586,14 +603,14 @@ def build_service_definition() -> ServiceDefinition:
         use_h_encaps_red=use_h_encaps_red,
         table_id=table_id,
         function_id=function_id,
-        pe1_ipv4_subnet=pe1_ipv4_subnet,
-        pe2_ipv4_subnet=pe2_ipv4_subnet,
-        pe1_ipv6_subnet=pe1_ipv6_subnet,
-        pe2_ipv6_subnet=pe2_ipv6_subnet,
+        pe11_ipv4_subnet=pe11_ipv4_subnet,
+        pe12_ipv4_subnet=pe12_ipv4_subnet,
+        pe11_ipv6_subnet=pe11_ipv6_subnet,
+        pe12_ipv6_subnet=pe12_ipv6_subnet,
         forward_core_nodes=forward_core_nodes,
         reverse_core_nodes=reverse_core_nodes,
-        forward_segment=build_segment(forward_core_nodes, remote_pe="pe2", function_id=function_id),
-        reverse_segment=build_segment(reverse_core_nodes, remote_pe="pe1", function_id=function_id),
+        forward_segment=build_segment(forward_core_nodes, remote_pe="pe12", function_id=function_id),
+        reverse_segment=build_segment(reverse_core_nodes, remote_pe="pe11", function_id=function_id),
     )
 
 
@@ -626,13 +643,13 @@ def main() -> int:
 
         # Linux plumbing first: FRR can only address eth3.<vlan> and bind the SID
         # once the subinterface and VRF device exist.
-        apply_shell_commands("pe1", linux_pe_commands(service), dry_run=dry_run)
-        apply_shell_commands("pe2", linux_pe_commands(service), dry_run=dry_run)
+        apply_shell_commands("pe11", linux_pe_commands(service), dry_run=dry_run)
+        apply_shell_commands("pe12", linux_pe_commands(service), dry_run=dry_run)
         apply_shell_commands("c1", linux_client_commands(service, "c1"), dry_run=dry_run)
         apply_shell_commands("c2", linux_client_commands(service, "c2"), dry_run=dry_run)
 
-        apply_vtysh_commands("pe1", frr_pe_commands(service, "pe1"), dry_run=dry_run)
-        apply_vtysh_commands("pe2", frr_pe_commands(service, "pe2"), dry_run=dry_run)
+        apply_vtysh_commands("pe11", frr_pe_commands(service, "pe11"), dry_run=dry_run)
+        apply_vtysh_commands("pe12", frr_pe_commands(service, "pe12"), dry_run=dry_run)
 
         print("\nDry run completed." if dry_run else "\nService creation completed.")
         return 0

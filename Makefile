@@ -46,8 +46,8 @@ clean: initialize-log
 inspect:
 	@sudo clab inspect --topo lab.yml
 
-.PHONY: p1 p2 p3 p4 pe1 pe2 rrv6 bdr1
-p1 p2 p3 p4 pe1 pe2 rrv6 bdr1:
+.PHONY: p1 p2 p3 p4 p5 p6 pe11 pe12 bdr13 rr14
+p1 p2 p3 p4 p5 p6 pe11 pe12 bdr13 rr14:
 	$(call exec_vtysh,$(subst -,_,$@))
 
 .PHONY: c1 c2 c3

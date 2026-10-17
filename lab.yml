@@ -10,38 +10,11 @@ topology:
       image: quay.io/frrouting/frr:10.7.1
   nodes:
 
-    # PROVIDER EDGE
-    ## pe1
-    pe1:
-      kind: linux
-      mgmt-ipv4: 172.28.1.2
-      binds:
-        - logs:/etc/frr/logs
-        - pe1/daemons:/etc/frr/daemons
-        - pe1/frr.conf:/etc/frr/frr.conf
-        - pe1/vtysh.conf:/etc/frr/vtysh.conf
-        - pe1/pe1.sh:/config/pe1.sh
-      exec:
-        - bash /config/pe1.sh
-
-    # pe2
-    pe2:
-      kind: linux
-      mgmt-ipv4: 172.28.1.3
-      binds:
-        - logs:/etc/frr/logs
-        - pe2/daemons:/etc/frr/daemons
-        - pe2/frr.conf:/etc/frr/frr.conf
-        - pe2/vtysh.conf:/etc/frr/vtysh.conf
-        - pe2/pe2.sh:/config/pe2.sh
-      exec:
-        - bash /config/pe2.sh
-
     # PROVIDER CORE
     # p1
     p1:
       kind: linux
-      mgmt-ipv4: 172.28.1.4
+      mgmt-ipv4: 172.28.1.2
       binds:
         - logs:/etc/frr/logs
         - p1/daemons:/etc/frr/daemons
@@ -54,7 +27,7 @@ topology:
     # p2
     p2:
       kind: linux
-      mgmt-ipv4: 172.28.1.5
+      mgmt-ipv4: 172.28.1.3
       binds:
         - logs:/etc/frr/logs
         - p2/daemons:/etc/frr/daemons
@@ -67,7 +40,7 @@ topology:
     # p3
     p3:
       kind: linux
-      mgmt-ipv4: 172.28.1.6
+      mgmt-ipv4: 172.28.1.4
       binds:
         - logs:/etc/frr/logs
         - p3/daemons:/etc/frr/daemons
@@ -80,7 +53,7 @@ topology:
     # p4
     p4:
       kind: linux
-      mgmt-ipv4: 172.28.1.7
+      mgmt-ipv4: 172.28.1.5
       binds:
         - logs:/etc/frr/logs
         - p4/daemons:/etc/frr/daemons
@@ -90,40 +63,93 @@ topology:
       exec:
         - bash /config/p4.sh
 
-    # BORDER
-    # bdr1
-    bdr1:
+    # p5
+    p5:
       kind: linux
-      mgmt-ipv4: 172.28.1.15
+      mgmt-ipv4: 172.28.1.6
       binds:
         - logs:/etc/frr/logs
-        - bdr1/daemons:/etc/frr/daemons
-        - bdr1/frr.conf:/etc/frr/frr.conf
-        - bdr1/vtysh.conf:/etc/frr/vtysh.conf
-        - bdr1/bdr1.sh:/config/bdr1.sh
+        - p5/daemons:/etc/frr/daemons
+        - p5/frr.conf:/etc/frr/frr.conf
+        - p5/vtysh.conf:/etc/frr/vtysh.conf
+        - p5/p5.sh:/config/p5.sh
       exec:
-        - bash /config/bdr1.sh
+        - bash /config/p5.sh
+
+    # p6
+    p6:
+      kind: linux
+      mgmt-ipv4: 172.28.1.7
+      binds:
+        - logs:/etc/frr/logs
+        - p6/daemons:/etc/frr/daemons
+        - p6/frr.conf:/etc/frr/frr.conf
+        - p6/vtysh.conf:/etc/frr/vtysh.conf
+        - p6/p6.sh:/config/p6.sh
+      exec:
+        - bash /config/p6.sh
+
+    # PROVIDER EDGE
+    ## pe11
+    pe11:
+      kind: linux
+      mgmt-ipv4: 172.28.1.11
+      binds:
+        - logs:/etc/frr/logs
+        - pe11/daemons:/etc/frr/daemons
+        - pe11/frr.conf:/etc/frr/frr.conf
+        - pe11/vtysh.conf:/etc/frr/vtysh.conf
+        - pe11/pe11.sh:/config/pe11.sh
+      exec:
+        - bash /config/pe11.sh
+
+    # pe12
+    pe12:
+      kind: linux
+      mgmt-ipv4: 172.28.1.12
+      binds:
+        - logs:/etc/frr/logs
+        - pe12/daemons:/etc/frr/daemons
+        - pe12/frr.conf:/etc/frr/frr.conf
+        - pe12/vtysh.conf:/etc/frr/vtysh.conf
+        - pe12/pe12.sh:/config/pe12.sh
+      exec:
+        - bash /config/pe12.sh
+
+    # BORDER
+    # bdr13
+    bdr13:
+      kind: linux
+      mgmt-ipv4: 172.28.1.13
+      binds:
+        - logs:/etc/frr/logs
+        - bdr13/daemons:/etc/frr/daemons
+        - bdr13/frr.conf:/etc/frr/frr.conf
+        - bdr13/vtysh.conf:/etc/frr/vtysh.conf
+        - bdr13/bdr13.sh:/config/bdr13.sh
+      exec:
+        - bash /config/bdr13.sh
 
     # ROUTE REFLECTOR
-    # rrv6
-    rrv6:
+    # rr14
+    rr14:
       kind: linux
-      mgmt-ipv4: 172.28.1.8
+      mgmt-ipv4: 172.28.1.14
       binds:
         - logs:/etc/frr/logs
-        - rrv6/daemons:/etc/frr/daemons
-        - rrv6/frr.conf:/etc/frr/frr.conf
-        - rrv6/vtysh.conf:/etc/frr/vtysh.conf
-        - rrv6/rrv6.sh:/config/rrv6.sh
+        - rr14/daemons:/etc/frr/daemons
+        - rr14/frr.conf:/etc/frr/frr.conf
+        - rr14/vtysh.conf:/etc/frr/vtysh.conf
+        - rr14/rr14.sh:/config/rr14.sh
       exec:
-        - bash /config/rrv6.sh
+        - bash /config/rr14.sh
 
     # CLIENTS
     ## c1
     c1:
       kind: linux
       image: wbitt/network-multitool:alpine-extra
-      mgmt-ipv4: 172.28.1.9
+      mgmt-ipv4: 172.28.1.20
       binds:
         - clients/client1.sh:/tmp/client1.sh
       exec:
@@ -133,7 +159,7 @@ topology:
     c2:
       kind: linux
       image: wbitt/network-multitool:alpine-extra
-      mgmt-ipv4: 172.28.1.10
+      mgmt-ipv4: 172.28.1.21
       binds:
         - clients/client2.sh:/tmp/client2.sh
       exec:
@@ -143,7 +169,7 @@ topology:
     c3:
       kind: linux
       image: wbitt/network-multitool:alpine-extra
-      mgmt-ipv4: 172.28.1.11
+      mgmt-ipv4: 172.28.1.22
       binds:
         - clients/client3.sh:/tmp/client3.sh
       exec:
@@ -152,7 +178,7 @@ topology:
     # LOGGING
     promtail:
       kind: linux
-      mgmt-ipv4: 172.28.1.12
+      mgmt-ipv4: 172.28.1.30
       image: grafana/promtail:3.5.2
       binds:
         - promtail:/etc/promtail
@@ -163,7 +189,7 @@ topology:
 
     loki:
       kind: linux
-      mgmt-ipv4: 172.28.1.13
+      mgmt-ipv4: 172.28.1.31
       image: grafana/loki:3.5.2
       binds:
         - loki:/etc/loki
@@ -174,7 +200,7 @@ topology:
     # VISUALIZATION
     grafana:
       kind: linux
-      mgmt-ipv4: 172.28.1.14
+      mgmt-ipv4: 172.28.1.32
       image: grafana/grafana:12.0.2
       binds:
         - grafana/provisioning:/etc/grafana/provisioning
@@ -189,31 +215,41 @@ topology:
     # CORE
     ## p1-p2
     - endpoints: ["p1:eth2", "p2:eth1"]
-    ## p1-p3
-    - endpoints: ["p1:eth3", "p3:eth1"]
-    ## p3-p4
-    - endpoints: ["p3:eth3", "p4:eth2"]
-    ## p2-p4
-    - endpoints: ["p2:eth3", "p4:eth1"]
-
-    # ROUTE REFLECTOR
-    ## p1-rrv6
-    - endpoints: ["p1:eth4", "rrv6:eth1"]
+    ## p1-p4
+    - endpoints: ["p1:eth3", "p4:eth3"]
+    ## p2-p3
+    - endpoints: ["p2:eth2", "p3:eth2"]
+    ## p2-p5
+    - endpoints: ["p2:eth3", "p5:eth3"]
+    ## p3-p6
+    - endpoints: ["p3:eth3", "p6:eth3"]
+    ## p4-p5
+    - endpoints: ["p4:eth2", "p5:eth1"]
+    ## p5-p6
+    - endpoints: ["p5:eth2", "p6:eth2"]
 
     # EDGE
-    ## pe1-p1
-    - endpoints: ["pe1:eth1", "p1:eth1"]
-    ## pe2-p4
-    - endpoints: ["pe2:eth1", "p4:eth3"]
+    ## pe11-p1
+    - endpoints: ["pe11:eth1", "p1:eth1"]
+    ## pe11-p4
+    - endpoints: ["pe11:eth2", "p4:eth1"]
+    ## pe12-p3
+    - endpoints: ["pe12:eth1", "p3:eth1"]
+    ## pe12-p6
+    - endpoints: ["pe12:eth2", "p6:eth1"]
+
+    # ROUTE REFLECTOR
+    ## p1-rr14
+    - endpoints: ["p1:eth4", "rr14:eth1"]
 
     # BORDER
-    ## bdr1-p2
-    - endpoints: ["bdr1:eth1", "p2:eth2"]
+    ## bdr13-p3
+    - endpoints: ["bdr13:eth1", "p3:eth4"]
 
     # CLIENTS
-    ## c1-pe1
-    - endpoints: ["c1:eth1", "pe1:eth3"]
-    ## c2-pe2
-    - endpoints: ["c2:eth1", "pe2:eth3"]
-    ## c3-pe1
-    - endpoints: ["c3:eth1", "pe1:eth4"]
+    ## c1-pe11
+    - endpoints: ["c1:eth1", "pe11:eth3"]
+    ## c3-pe11
+    - endpoints: ["c3:eth1", "pe11:eth4"]
+    ## c2-pe12
+    - endpoints: ["c2:eth1", "pe12:eth3"]
