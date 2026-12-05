@@ -5,36 +5,33 @@ deleteDatasources:
     orgId: 1
   - name: Loki
     orgId: 1
-
-datasources:
-  - name: Prometheus
-    type: prometheus
-    access: proxy
+  - name: ClickHouse
     orgId: 1
-    url: http://prometheus:9090
-    password:
-    user:
-    database:
-    basicAuth: false
-    basicAuthUser:
-    basicAuthPassword:
-    withCredentials:
-    jsonData:
-      graphiteVersion: "1.1"
-      tlsAuth: false
-      tlsAuthWithCACert: false
-    secureJsonData:
-      tlsCACert: "..."
-      tlsClientCert: "..."
-      tlsClientKey: "..."
-    version: 1
-    isDefault: true
-    editable: true
 
+# Fixed UIDs: the provisioned dashboards reference datasources by uid.
+# (No Prometheus: nothing in the lab exports metrics.)
+datasources:
   - name: Loki
+    uid: P8E80F9AEF21F6940
     type: loki
     orgId: 1
     access: proxy
     url: http://loki:3100
-    isDefault: false
+    isDefault: true
+    editable: true
+
+  # BMP data (gobmp -> kafka -> clickhouse). Plugin is vendored in grafana/plugins.
+  - name: ClickHouse
+    uid: clickhouse
+    type: grafana-clickhouse-datasource
+    orgId: 1
+    jsonData:
+      defaultDatabase: bmp
+      host: 172.28.1.37
+      port: 8123
+      username: default
+      protocol: http
+      tlsSkipVerify: false
+    secureJsonData:
+      password:
     editable: true

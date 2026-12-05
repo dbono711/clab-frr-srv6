@@ -8,3 +8,5 @@ logs/*.log
 logs/positions.yaml
 setup.log
 .zed/
+ted.dot
+ted.png

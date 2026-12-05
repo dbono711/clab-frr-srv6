@@ -1,0 +1,19 @@
+<!--
+  librdkafka settings for every Kafka engine table (dots -> underscores).
+
+  auto_offset_reset=earliest: a new consumer group starts from the beginning
+  of each topic. librdkafka's default is "latest", which silently drops every
+  BMP message gobmp published before ClickHouse's consumer joined - at lab
+  boot that is most of the initial RIB dump (routers connect to gobmp within
+  seconds; ClickHouse needs longer to start and run the init SQL).
+
+  topic_metadata_refresh_interval_ms: gobmp creates topics lazily (first
+  message per AFI). A short refresh makes consumers subscribed to a
+  not-yet-existing topic pick it up in seconds instead of 5 minutes.
+-->
+<clickhouse>
+  <kafka>
+    <auto_offset_reset>earliest</auto_offset_reset>
+    <topic_metadata_refresh_interval_ms>5000</topic_metadata_refresh_interval_ms>
+  </kafka>
+</clickhouse>
