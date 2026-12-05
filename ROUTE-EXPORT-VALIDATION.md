@@ -377,3 +377,37 @@ For remote-route validation, the most important proof points on `pe11` are:
 - The remote SRv6 service information is visible in the BGP entry.
 - The route is installed in the correct VRF routing table.
 - The installed route contains the expected `seg6` forwarding data.
+
+# Off-box Validation via BMP
+
+The same flow can be checked from outside the routers using the BMP data in ClickHouse (`make ch`; see [bmp/README.md](bmp/README.md)). This shows what `rr14` actually received and what each PE actually selected, without logging into either.
+
+#### Step 1: The route as rr14 received it from pe11 (Adj-RIB-In pre and post policy)
+```sql
+SELECT stage, afi, vpn_rd, prefix, nexthop, srv6_sid, srv6_behavior, ext_communities
+FROM bmp.l3vpn_rib
+WHERE speaker = 'rr14' AND prefix = '10.10.1.0/30';
+```
+
+**Look for:**
+- One `pre` row and one `post` row (nothing filtered by inbound policy)
+- RD `172.16.0.11:10`, `rt=65000:10`, next-hop `2001:face::11`
+- `srv6_sid` matching pe11's RED SID in `show segment-routing srv6 sid` (for example `fcdd:dd00:111:e000::`), with behavior `uDT46`
+
+#### Step 2: The remote route imported into pe12's RED VRF
+```sql
+SELECT speaker, vrf, afi, prefix, nexthop
+FROM bmp.unicast_rib
+WHERE speaker = 'pe12' AND vrf = 'RED' AND stage = 'loc-rib';
+```
+
+**Look for:**
+- `10.10.1.0/30` and `2001:c0de:10:1::/64` present in pe12's RED Loc-RIB (imported from pe11)
+
+#### Step 3: Service-level design check
+```sql
+SELECT * FROM bmp.srv6_service_check;
+```
+
+**Look for:**
+- Every PE/VRF row with `rt_ok`, `one_sid_per_vrf` and `sid_in_locator` all `1`, and `prefixes = 2` (IPv4 + IPv6 under one per-VRF SID)

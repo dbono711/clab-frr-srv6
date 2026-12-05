@@ -1,0 +1,13 @@
+[global.config]
+  as = 65000
+  router-id = "172.28.1.33"
+
+# rr14 — the only BGP-LS originator
+[[neighbors]]
+  [neighbors.config]
+    peer-as = 65000
+    neighbor-address = "172.28.1.14"
+    description = "rr14"
+  [[neighbors.afi-safis]]
+    [neighbors.afi-safis.config]
+      afi-safi-name = "ls"

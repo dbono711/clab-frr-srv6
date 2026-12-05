@@ -61,6 +61,11 @@ The following IP addresses are assigned to the containerLAB nodes for management
 | promtail  | 172.28.1.30/24 |
 | loki      | 172.28.1.31/24 |
 | grafana   | 172.28.1.32/24 |
+| gobgp     | 172.28.1.33/24 |
+| kafka     | 172.28.1.34/24 |
+| kafka-ui  | 172.28.1.35/24 |
+| gobmp     | 172.28.1.36/24 |
+| clickhouse| 172.28.1.37/24 |
 
 ### Core Design
 
@@ -73,7 +78,9 @@ The core is built as two parallel planes between the PEs, joined by cross-links:
 
 The `p2` – `p5` and `p5` – `p6` links carry `isis metric 100`, so default SPF prefers the RED plane.
 
-Every router except `bdr13` and `rr14` defines `affinity-map RED bit-position 0` / `affinity-map BLUE bit-position 1`, tags its plane links with `link-params affinity`, and enables `mpls-te on` / `mpls-te export` in IS-IS. This is staging for Flex-Algo and has no forwarding effect today (see the note below).
+Every router except `bdr13` and `rr14` defines `affinity-map RED bit-position 0` / `affinity-map BLUE bit-position 1` and tags its plane links with `link-params affinity`. This is staging for Flex-Algo and has no forwarding effect today (see the note below).
+
+Every IS-IS interface has a `link-params` block (empty on the cross-links, `rr14` and `bdr13` links) and every router runs `mpls-te on`. That is what puts a link into the IS-IS Traffic Engineering Database: without `link-params` a link carries no TE sub-TLVs, never becomes a TED edge, and so never reaches BGP-LS. `rr14` additionally runs `mpls-te export` and is the BGP-LS exporter (see [BGP-LS / TED](#bgp-ls--ted-analysis)).
 
 TI-LFA (`isis fast-reroute ti-lfa level-2 node-protection link-fallback`) is enabled on every IS-IS link.
 
@@ -98,7 +105,7 @@ This lab demonstrates SRv6 as a transport for L3VPN services, showcasing how SRv
 - **SRv6 Encapsulation Behavior**: The main BGP process includes `segment-routing srv6` with `locator MAIN` and `encap-behavior H_Encaps_Red` configuration, which defines how VPN traffic is encapsulated into SRv6 packets. The `H_Encaps_Red` behavior specifically indicates that the router performs SRv6 header encapsulation with reduced SRH (Segment Routing Header) for VPN traffic
 - **BGP VPN SID Generation**: Both 'per-vrf' (generates a SID per VRF covering uDT46 behavior for both IPv4 and IPv6 address families) and 'per-af' (generates a SID per address family for uDT4 and uDT6 behavior respectively) SID configuration is possible to automatically generate SRv6 SIDs for VPN services, however, they are mutually exclusive. In this lab we are using the 'per-vrf' approach with the `sid vpn per-vrf export auto` command configured under each BGP VRF process to automatically generate SRv6 SIDs for VPN services for all address families. Conversely, if we were using the 'per-af' approach instead, the `sid vpn export auto` command would be configured under `address-family ipv4 unicast` and `address-family ipv6 unicast` for the BGP VRF process.
 
-The following table documents the intended Flex-Algo-to-locator mapping for future expansion. At present, FRR SRv6 support in this lab is limited to Flex-Algo `0`, and FRR cannot yet advertise more than one SRv6 locator in IS-IS. This table is therefore a planning reference for the locator schema rather than a fully implemented feature set.
+The following table documents the intended Flex-Algo-to-locator mapping for future expansion. At present, FRR SRv6 support in this lab is limited to Flex-Algo `0`, and FRR cannot yet advertise more than one SRv6 locator in IS-IS. This table is therefore a planning reference for the locator schema rather than a fully implemented feature set. For the slicing use cases a full Flex-Algo / SR-TE feature set would enable on this topology, see [Network Slicing with SRv6](#network-slicing-with-srv6-beyond-this-lab).
 
 | Flex-Algo | Metric Type | Link Affinity / Color | Participating Nodes | Locator | Description |
 |-----------|-------------|-----------------------|---------------------|---------|-------------|
@@ -257,11 +264,211 @@ docker exec -it clab-frr-srv6-pe11 vtysh -c "show ip route vrf GREEN 10.10.2.8/3
 docker exec -it clab-frr-srv6-pe12 vtysh -c "show segment-routing srv6 sid"
 ```
 
+## Network Slicing with SRv6 (Beyond This Lab)
+
+> **Scope note:** this section is context, not a feature of the lab. FRR 10.7.1 gives this topology one SRv6 locator per node, Flex-Algo 0 only, and no SRv6 SR-TE policies, On-Demand Next-hop (ODN) or color-based automated steering. Everything below describes what a **complete** SRv6 deployment (a full-featured vendor stack, or a future FRR) makes possible, and how it would map onto this topology. The lab already contains several building blocks, called out at the end.
+
+### What "slicing" means in an SRv6 network
+
+A network slice is a set of services that get a **distinct, enforceable forwarding behaviour** (latency, diversity, bandwidth, isolation, failure handling) across a *shared* physical network. The IETF framework is RFC 9543 (*A Framework for Network Slices in Networks Built from IETF Technologies*). In SRv6 the slice is built from a few composable primitives:
+
+| Primitive | What it gives a slice | How it is signalled |
+|---|---|---|
+| **Flex-Algo** (RFC 9350) | A separate IGP topology per algorithm. Each node computes its own path using a chosen metric (IGP, TE or min-delay) and link constraints (affinity include/exclude, SRLG exclusion). | IS-IS FAD; one SRv6 **locator per algorithm** per node (RFC 9352) |
+| **SRv6 locator per algo** | The slice *is* an address range. Traffic to `fcdd:dd01:…` is forwarded on Flex-Algo 128's topology by plain LPM, with no state in the core. | IS-IS SRv6 Locator TLV |
+| **SR-TE policy** (RFC 9256) | An explicit or computed segment list, identified by `<headend, color, endpoint>`, for constraints Flex-Algo can't express (bandwidth, disjointness across PEs, explicit waypoints). | Local config, BGP SR Policy SAFI, or PCEP from a PCE |
+| **Color + ODN / automated steering** | A service route carrying color `C` is steered onto the policy or Flex-Algo for `C`. With ODN the policy is instantiated **on demand** when the first colored route arrives, so nothing is pre-provisioned. | BGP color extended community on VPN routes |
+| **PCE + BGP-LS** | A central view (the TED) for computations no single headend can make: end-to-end disjointness, bandwidth reservation, multi-domain paths. | BGP-LS (RFC 9514 for SRv6), PCEP |
+| **TI-LFA per algo** | Sub-50 ms repair **that stays inside the slice**: the backup path obeys the same constraints as the primary. | Local IS-IS computation |
+| **Per-slice QoS / NRP** | Isolation of *resources*, not just paths: queues, shapers or reserved bandwidth per slice (a Network Resource Partition). | DiffServ / H-QoS today; NRP selectors are still IETF work in progress |
+
+The key property for a service provider is that **slices cost almost nothing in the core**. A P router holds no per-slice or per-customer state, only a handful of extra locator routes per Flex-Algo. Slices scale with the number of *algorithms and colors*, not with the number of customers or tunnels. That makes slicing commercially viable where RSVP-TE meshes or dedicated overlay networks were not.
+
+### Use cases where slicing earns money
+
+**1. Low-latency slice (5G URLLC backhaul, trading, cloud gaming, real-time media)**
+A Flex-Algo with `metric-type min-unidirectional-link-delay`, fed by measured link delay (RFC 8570 extensions, measured by TWAMP/STAMP). Every PE computes the lowest-*latency* path, which is often not the lowest-*cost* one. VPNs that buy the latency SLA carry the matching color and land in that algorithm automatically.
+*Value:* a premium, measurable latency SLA sold as a tier on the existing network, without a separate low-latency build-out.
+
+**2. Path-diverse / disjoint slices (utilities teleprotection, financial market data, government, critical infrastructure)**
+Two Flex-Algos constrained to disjoint link sets with `affinity include-any`, or a PCE-computed disjoint SR-TE policy pair. A customer gets two services that are *guaranteed* never to share a link (or an SRLG: same duct, same fibre). TI-LFA repair stays inside each plane, so a failure in one plane never moves traffic into the other.
+*Value:* replaces dedicated dark fibre or legacy TDM/SDH circuits that regulated industries pay a premium for. Diversity becomes a provable, auditable property instead of a spreadsheet.
+
+**3. 5G transport slicing (eMBB / URLLC / mMTC)**
+The mobile core identifies a slice by S-NSSAI. On the transport, each S-NSSAI maps to a color, and each color maps to a Flex-Algo or ODN policy. eMBB rides a high-bandwidth algo, URLLC the low-delay algo, and mMTC best-effort Algo 0. The mapping is orchestrated end to end (RAN, transport and core), typically through an IETF Network Slice Service model (RFC 9543 framework, with a YANG service model).
+*Value:* the transport network can actually deliver the per-slice SLAs the operator sells to enterprises and verticals in 5G SA. Without transport slicing, a "slice" ends at the radio.
+
+**4. Tiered enterprise VPN (gold / silver / bronze)**
+The same L3VPN product with the tier expressed as a BGP color on the VPN routes: gold on the low-latency algo with priority queuing, silver on Algo 0, bronze on a TE-metric algo that deliberately uses spare long-haul capacity. ODN builds whatever policies are needed when the routes appear. Changing tier is a route-policy change on one PE, with no core provisioning.
+*Value:* product differentiation and up-sell on an existing customer base, with near-zero operational cost per tier change.
+
+**5. Bulk / off-peak transport (CDN fill, backup, DC-to-DC replication)**
+A Flex-Algo using TE metric (or affinity exclusion of premium links) steers high-volume, latency-tolerant traffic onto under-used paths and off the links protecting premium slices.
+*Value:* defers capacity upgrades by using the bandwidth the network already has. This is the "sweat the asset" case that usually pays for the slicing program first.
+
+**6. Sovereignty / compliance-constrained routing**
+Affinity-exclude Flex-Algos keep a customer's traffic off links or nodes that leave a jurisdiction, cross a third-party wholesale segment, or traverse untrusted facilities. The constraint is enforced by every node's path computation, including the TI-LFA repair path.
+*Value:* lets the operator sell to government, defence, healthcare and regulated finance customers with data-residency requirements.
+
+**7. Service insertion / DDoS scrubbing as a service**
+An SR-TE policy (or a BGP-signalled segment list) inserts a scrubbing centre, firewall or other service function as a waypoint SID for one customer's traffic only. Using SRv6 network programming, the waypoint is just another SID in the list.
+*Value:* on-demand security services sold per customer, with no PBR or GRE sprawl and no dedicated scrubbing circuits.
+
+**8. Wholesale / MVNO and multi-tenant infrastructure**
+Separate slices for wholesale customers (MVNOs, other carriers, neutral-host 5G) with isolated topologies, SLAs and per-slice telemetry. BMP and BGP-LS give per-slice visibility, and PCE gives per-slice capacity planning.
+*Value:* new wholesale revenue on shared infrastructure, with enforceable, demonstrable SLAs per tenant.
+
+### How this would map onto this topology
+
+The lab's core is already *drawn* for slicing: two parallel planes (RED `pe11–p1–p2–p3–pe12` and BLUE `pe11–p4–p5–p6–pe12`) with cross-links, affinities on the plane links, and a locator schema that reserves a 4-bit Flex-Algo identifier inside the uSID block (`fcdd:dd0X::/32`). On a complete SRv6 stack it would look like this:
+
+| Slice | Flex-Algo | Definition (FAD) | Locator (per node `yy`) | Who rides it |
+|---|---|---|---|---|
+| Default | 0 | IGP metric, no constraints | `fcdd:dd00:01yy::/48` (`MAIN`, implemented today) | best-effort, mMTC, internet |
+| RED plane | 128 | IGP metric, `affinity include-any RED` | `fcdd:dd01:01yy::/48` | path A of a diverse pair, RED VRF |
+| BLUE plane | 129 | IGP metric, `affinity include-any BLUE` | `fcdd:dd02:01yy::/48` | path B of a diverse pair, BLUE VRF |
+| Low latency | 130 | min-delay metric, all links | `fcdd:dd03:01yy::/48` | URLLC / gold tier |
+
+- **Steering:**
+  - The RED and BLUE VRFs export their routes with color `128` and `129`.
+  - The service SID each PE allocates comes from the *algo-specific* locator, so the remote PE encapsulates toward `fcdd:dd01:0112:…`.
+  - P routers forward it on the RED-only topology by LPM alone, with no policy and no per-VRF state in the core.
+  - RED and BLUE customer traffic would then be physically separated even though both VRFs share PEs. TI-LFA computes repair paths per algorithm, so RED is only ever repaired over links the RED FAD admits. A `p1–p2` link failure could be repaired via `p1–p4–p5–p2` only if the cross-links are admitted. If strict plane separation is the product, it is not repaired at all and the service fails over to its BLUE twin.
+- **Where the cross-links matter:** with strict include-any FADs they belong to neither plane. That is the textbook disjoint design, and it means a double failure in one plane takes that slice down by design. Colouring the cross-links with both affinities instead trades strict diversity for resilience. Choosing between the two is exactly the decision an SP turns into a product SKU.
+- **The `isis metric 100` on `p2–p5` / `p5–p6`** is the kind of tuning Algo 0 needs today because there is no other way to prefer a plane. With Flex-Algo it becomes unnecessary: plane preference is expressed by the algorithm, not by metric games.
+
+### What the lab already demonstrates vs what's missing
+
+| Building block | In this lab | Notes |
+|---|---|---|
+| Per-node SRv6 locators, uSID f3216, uN / uA / uDT46 SIDs | ✅ | Algo 0 only |
+| Dual-plane topology with affinities flooded in IS-IS | ✅ | `Ext Admin Group` is visible in `show isis database detail`. Only Flex-Algo can act on it. |
+| Locator schema with room for per-algo locators | ✅ | `fcdd:dd0X::/32` per algo, summarisable at `/40` |
+| Explicit-path steering with a hand-built uSID segment list | ✅ | [`srv6_pseudo_controller.py`](scripts/srv6_pseudo_controller.py): a manual stand-in for an SR-TE policy |
+| TED export for a PCE (BGP-LS with uN/uA SIDs) | ✅ / ⚠️ | No affinities in BGP-LS, and metrics > 63 are corrupted (see [BGP-LS / TED analysis](#bgp-ls--ted-analysis)) |
+| Per-VRF service visibility (BMP) | ✅ | Per-slice SLA reporting would build on the same pipeline |
+| SRv6 Flex-Algo / multiple locators per node | ❌ | Not supported in FRR 10.7.1 |
+| SRv6 SR-TE policies, color, ODN, automated steering | ❌ | |
+| Delay measurement (TWAMP/STAMP) and delay-metric Flex-Algo | ❌ | |
+| SRv6 PCEP / stateful PCE | ❌ | |
+| Per-slice QoS / NRP | ❌ | Out of scope for a containerlab dataplane |
+
+When FRR closes the SRv6 Flex-Algo gap, the Flex-Algo table in [SRv6 Setup](#srv6-setup) and the mapping above can be implemented directly: add the FADs, add `locator` stanzas per algo under `segment-routing srv6`, and colour the VRF exports. The addressing, affinities and topology are already in place.
+
 ## Monitoring
 
-A logging stack is deployed to collect and aggregate logs from the FRR routers and clients. The logging stack is deployed using [CONTAINERlab](https://containerlab.dev/), [Promtail](https://grafana.com/docs/loki/latest/clients/promtail/), [Loki](https://grafana.com/docs/loki/latest/), and [Grafana](https://grafana.com/).
+Everything below is deployed by `make lab` as part of `lab.yml`. All collectors live on the management network with fixed IPs, so routers point at addresses, not Docker DNS names.
 
-Once the lab is deployed, the logging stack can be accessed at `http://localhost:3000`. Then navigate to the `Network Logs` dashboard.
+| UI / endpoint | URL | What |
+|---|---|---|
+| Grafana | `http://localhost:3000` (admin / `srv6labadmin`) | `Network Logs` (Loki) and `SRv6 — BGP / BMP` (ClickHouse) dashboards |
+| Kafka UI | `http://localhost:9000` | raw gobmp topics and messages |
+| ClickHouse | `http://localhost:8123`, native `localhost:9001`, or `make ch` | `bmp` database |
+
+### Logs
+
+[Promtail](https://grafana.com/docs/loki/latest/clients/promtail/) tails every router's FRR log from `logs/` into [Loki](https://grafana.com/docs/loki/latest/); see the `Network Logs` dashboard.
+
+### BMP (BGP Monitoring Protocol)
+
+```text
+FRR bgpd (-M bmp) ──BMP──▶ gobmp (.36:5000) ──▶ Kafka (.34) ──▶ ClickHouse (.37) ──▶ Grafana
+```
+
+BMP is enabled where it says the most about the SRv6 L3VPN service:
+
+| Speaker | Monitored | Why |
+|---|---|---|
+| `rr14` | ipv4/ipv6 vpn + ipv4 unicast, **pre- and post-policy** Adj-RIB-In | Every route every PE advertises, with its RD, RTs and **SRv6 L3 Service SID** (BGP Prefix-SID, RFC 9252). `soft-reconfiguration inbound` keeps the pre-policy view replayable. |
+| `pe11`, `pe12` | ipv4/ipv6 vpn **Loc-RIB** + RED/BLUE VRF Loc-RIB (`bmp import-vrf-view`) | What each PE actually selected and imported into each VRF. |
+| `bdr13` | ipv4 unicast Loc-RIB | The global-table scaffold (`99.99.99.99/32`, `10.11.1.0/30`). |
+
+P routers run no `bgpd`, so there is nothing to monitor there.
+
+The `SRv6 — BGP / BMP` dashboard compares the BMP view with the as-built design held in reference tables (`bmp.session_expect`, `bmp.vrf_expect`). Red tiles are deviations: BGP sessions not Up, and per-PE/VRF service checks (correct RT, exactly one per-VRF SID, SID inside the PE's `/48` locator). It also shows the rr14 VPN RIB with full SIDs, the PE VRF tables, the global table and route churn. FRR transposes the SID function into the label field, and the schema reassembles the full SID (`fcdd:dd00:111:e000::`, as in `show segment-routing srv6 sid`). Schema, topics and gotchas are in [bmp/README.md](bmp/README.md).
+
+```shell
+make bmp                          # BMP session state on all four speakers
+make ch                           # clickhouse-client in the bmp database
+SELECT * FROM bmp.srv6_service_check;
+SELECT origin_pe, vrf, prefix, srv6_sid FROM bmp.l3vpn_rib WHERE speaker = 'rr14' AND stage = 'post';
+```
+
+### BGP-LS / TED analysis
+
+`rr14` exports the IS-IS TED over BGP-LS to a [GoBGP](https://github.com/osrg/gobgp) collector (`gobgp`, 172.28.1.33). There is no PCE in the lab; the collector exists so the SRv6 TED can be inspected and checked from outside the routers.
+
+```text
+router isis 1                      router bgp 65000
+ mpls-te on                         neighbor 172.28.1.33 remote-as internal
+ mpls-te export      ──zebra──▶     address-family link-state link-state
+                                     neighbor 172.28.1.33 activate
+```
+
+One exporter covers the whole L2 domain, because every router holds the full LSDB. `rr14` is the natural choice: it is control-plane only and already the BGP hub.
+
+```shell
+make gobgp-neighbor   # rr14 session, ls family
+make ted              # gobgp global rib -a ls (one line per NLRI)
+make ted-json         # same, JSON
+make ted-report       # analysis (below)
+make ted-dot          # Graphviz topology -> ted.dot (+ ted.png if graphviz `dot` is installed)
+```
+
+`scripts/ted_report.py` (stdlib only) parses the gobgp RIB and prints:
+
+- **Nodes, links, prefixes and SRv6 SIDs**: uN node SIDs from SRv6 SID NLRIs, uA End.X SIDs per link direction, IGP metric and bandwidth.
+- **Adjacency check** against `lab.yml` + `frr.conf`, per direction: every IS-IS link present, the right remote, the configured metric, and an End.X SID inside the node's locator.
+- **SRv6 node check**: each node's locator and uN SID against its `frr.conf`.
+- **Attribute coverage**: each TE/SRv6 attribute counted in three places:
+  - the IS-IS LSDB on `rr14`
+  - `rr14`'s own BGP-LS table (what FRR encoded)
+  - gobgp (what a PCE would receive)
+
+  This shows whether a gap is an FRR export limitation or a collector decoding limitation.
+
+It also works offline (`--input`, `--isis-input`, `--frr-input`); the capture commands are in the script docstring.
+
+**What FRR 10.7.1 + GoBGP 4.9.0 deliver** (90 NLRIs: 10 node, 26 link, 45 prefix, 9 SRv6 SID):
+
+| Attribute | LSDB | FRR BGP-LS | gobgp | Verdict |
+|---|---|---|---|---|
+| Nodes, links (all 13, both directions), prefixes | ✓ | ✓ | ✓ | OK |
+| Node name, IS-IS area, TE router-id | ✓ | ✓ | ✓ | OK |
+| SRv6 SID NLRI (uN), behavior, SID structure | ✓ | ✓ | ✓ | OK |
+| Link SRv6 End.X SID (uA), max bandwidth | ✓ | ✓ | ✓ | OK |
+| Link IGP metric | ✓ | ✓ | metric 100 arrives as **36** | **FRR wire-encoding bug** |
+| SRv6 Capabilities TLV, SRv6 Locator TLV, prefix metric | ✓ | ✓ | ✗ | gobgp doesn't decode them |
+| SR algorithms, link admin-group (RED/BLUE affinity) | ✓ | ✗ | ✗ | FRR doesn't export them |
+
+SRv6 fares much better here than SR-MPLS does on the same FRR version: the SIDs a PCE needs (uN and uA) are all present. Two caveats:
+
+- **Metrics above 63 are corrupted on the wire.** This was confirmed with a packet capture. FRR encodes the IGP Metric TLV (1095) with a 1-byte length, which is the IS-IS narrow-metric form, even for wide metrics. A receiver keeps the low 6 bits, so 100 becomes 36. FRR's own `show bgp link-state link-state json` still shows 100.
+- **No affinities.** Affinity-constrained (RED/BLUE plane) computation isn't possible from BGP-LS alone.
+
+**BGP-LS startup race.** On a clean boot the BGP-LS table on `rr14` can come up empty or partial, and FRR never repairs it by itself. There are two failure modes:
+
+- **isisd's producer registration is lost.** `mpls-te export` registers isisd with zebra as the link-state *producer*. If that registration is lost at boot, bgpd's "Requested initial Link State database sync" never reaches isisd: no `isis_te_sync_ted: Received TED synchro` appears with `debug isis te-events`. The table stays empty, and re-activating the BGP neighbor can **never** fix it, because there is no producer to answer.
+- **The sync is answered while the TED is still converging.** The result is a partial table (some node NLRIs missing) that later incremental updates don't fill in.
+
+The fix is to re-register isisd first, then make bgpd re-register and re-request the sync. `rr14.sh` does this automatically:
+
+- It starts a detached loop that waits for the TED to be stable (it has edges, and the counts haven't changed for 30 s).
+- It compares the BGP-LS node and link counts against the TED vertex and edge counts.
+- If they differ, it runs the sequence below. Each attempt resets the gobgp session once.
+- It makes at most 3 attempts, 60 s apart, so it can't keep the session flapping.
+- It logs to `/tmp/bgpls-kick.log` in `rr14`.
+
+To do it by hand:
+
+```shell
+docker exec clab-frr-srv6-rr14 vtysh -c "conf" -c "router isis 1" -c "no mpls-te export" -c "mpls-te export"
+docker exec clab-frr-srv6-rr14 vtysh -c "conf" -c "router bgp 65000" -c "address-family link-state link-state" \
+  -c "no neighbor 172.28.1.33 activate" -c "neighbor 172.28.1.33 activate"
+docker exec clab-frr-srv6-rr14 vtysh -c "show bgp link-state link-state" | tail -1   # expect 90 routes
+```
+
+If the gobgp session ever flaps continuously with `Cease/Other Configuration Change` sent by rr14, something is repeatedly re-activating the neighbor. Check `/tmp/bgpls-kick.log`.
 
 ## Deployment
 
