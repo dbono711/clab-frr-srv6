@@ -105,7 +105,7 @@ This lab demonstrates SRv6 as a transport for L3VPN services, showcasing how SRv
 - **SRv6 Encapsulation Behavior**: The main BGP process includes `segment-routing srv6` with `locator MAIN` and `encap-behavior H_Encaps_Red` configuration, which defines how VPN traffic is encapsulated into SRv6 packets. The `H_Encaps_Red` behavior specifically indicates that the router performs SRv6 header encapsulation with reduced SRH (Segment Routing Header) for VPN traffic
 - **BGP VPN SID Generation**: Both 'per-vrf' (generates a SID per VRF covering uDT46 behavior for both IPv4 and IPv6 address families) and 'per-af' (generates a SID per address family for uDT4 and uDT6 behavior respectively) SID configuration is possible to automatically generate SRv6 SIDs for VPN services, however, they are mutually exclusive. In this lab we are using the 'per-vrf' approach with the `sid vpn per-vrf export auto` command configured under each BGP VRF process to automatically generate SRv6 SIDs for VPN services for all address families. Conversely, if we were using the 'per-af' approach instead, the `sid vpn export auto` command would be configured under `address-family ipv4 unicast` and `address-family ipv6 unicast` for the BGP VRF process.
 
-The following table documents the intended Flex-Algo-to-locator mapping for future expansion. At present, FRR SRv6 support in this lab is limited to Flex-Algo `0`, and FRR cannot yet advertise more than one SRv6 locator in IS-IS. This table is therefore a planning reference for the locator schema rather than a fully implemented feature set. For the slicing use cases a full Flex-Algo / SR-TE feature set would enable on this topology, see [Network Slicing with SRv6](#network-slicing-with-srv6-beyond-this-lab).
+The following table documents the intended Flex-Algo-to-locator mapping for future expansion. At present, FRR SRv6 support in this lab is limited to Flex-Algo `0`, and FRR cannot yet advertise more than one SRv6 locator in IS-IS. This table is therefore a planning reference for the locator schema rather than a fully implemented feature set. For what a full Flex-Algo / SR-TE feature set would enable on this topology, see [SRv6 Traffic Engineering](#srv6-traffic-engineering-sr-policies-odn-and-pce-beyond-this-lab) and [Network Slicing with SRv6](#network-slicing-with-srv6-beyond-this-lab).
 
 | Flex-Algo | Metric Type | Link Affinity / Color | Participating Nodes | Locator | Description |
 |-----------|-------------|-----------------------|---------------------|---------|-------------|
@@ -136,14 +136,16 @@ Based on the current zebra/kernel error output, a likely root cause is that FRR'
 
 For now, treat the global Internet routing over SRv6 portion of the lab as a **control-plane and SID-allocation demonstration**, rather than a fully functioning default-table SRv6 service dataplane example.
 
-## Manual SRv6 Traffic Steering (No BGP Overlay)
+## Manual SRv6 Traffic Engineering: Explicit Paths (No BGP Overlay)
 
-The RED and BLUE services above rely on a BGP L3VPN overlay: the PEs learn each other's prefixes through the route reflector, FRR auto-allocates the service SID, and the path the traffic takes across the core is whatever IS-IS SPF happens to choose. This is a great model for production (sans anything advanced such as ODN or SR-TE policy or other FlexAlgo's), but you never get to see the segment list, and you cannot choose the path.
+The RED and BLUE services above rely on a BGP L3VPN overlay. The PEs learn each other's prefixes through the route reflector, FRR auto-allocates the service SID, and the path across the core is whatever IS-IS SPF (Flex-Algo 0) chooses. That is the right default for most traffic, but you never see a segment list and you cannot choose the path.
+
+Choosing the path is **traffic engineering**, and this section does it in the most basic form Segment Routing TE (SR-TE) has: an **explicit path**. The operator decides the hops, and the headend PE imposes them as a uSID segment list. The core forwards it statelessly. This is genuinely SR-TE: the data plane behaves exactly as it would under an SR policy. What's missing is the *control-plane machinery around* the path: no policy object, color, ODN, PCE, candidate-path failover or automated steering. [How this compares to a full SR-TE policy](#how-this-compares-to-a-full-sr-te-policy) spells out the difference, and [SRv6 Traffic Engineering (Beyond This Lab)](#srv6-traffic-engineering-sr-policies-odn-and-pce-beyond-this-lab) covers the machinery itself.
 
 [`scripts/srv6_pseudo_controller.py`](scripts/srv6_pseudo_controller.py) exists to expose that mechanism. It is a standalone operator tool (not part of the deployed topology, and not started by `clab deploy`) that provisions an additional VRF service against an already-running lab with **no BGP involvement at all**:
 
 - **No overlay control plane.** Nothing is advertised and nothing is learned. Both PEs get a statically configured SID and a static route.
-- **The operator picks the path.** Rather than accepting the SPF result, you select the exact sequence of P routers the traffic will traverse, and those hops are encoded directly into a uSID segment list.
+- **The operator picks the path.** Rather than accepting the SPF result, you select the exact sequence of P routers the traffic will traverse, and those hops are encoded directly into a uSID segment list. The script plays the role a PCE or headend path computation would play, with you as the constraint engine.
 - **Forward and reverse paths are chosen independently**, so asymmetric routing is a single menu selection away.
 
 The only thing still doing work underneath is IS-IS, which distributes each node's `/48` locator so that plain IPv6 longest-prefix-match forwarding can carry the packet from hop to hop. That is the point of the exercise: SRv6 transport needs an IGP and nothing else.
@@ -264,9 +266,110 @@ docker exec -it clab-frr-srv6-pe11 vtysh -c "show ip route vrf GREEN 10.10.2.8/3
 docker exec -it clab-frr-srv6-pe12 vtysh -c "show segment-routing srv6 sid"
 ```
 
+### How This Compares to a Full SR-TE Policy
+
+The pseudo-controller builds the **data-plane half** of an SR policy and nothing more. The packet that leaves `pe11` would be identical if a real SR policy had produced it. The differences are all in how the path is defined, chosen, validated and bound to traffic:
+
+| SR policy element (RFC 9256) | Pseudo-controller | Full SR-TE implementation |
+|---|---|---|
+| Policy identity `<headend, color, endpoint>` | None. The "policy" is one static route per destination prefix in one VRF. | A named policy object that any number of services can reference by color. |
+| Segment list | Explicit only, chosen from a menu of loop-free paths through the lab graph. | Explicit, or **dynamic**: computed by the headend or a PCE under constraints, then compressed to a minimal list of uN/uA SIDs. |
+| Constraints | You are the constraint engine. | Metric type (IGP, TE, min-delay), affinity include/exclude, SRLG, disjointness from another policy, bandwidth (PCE). |
+| Candidate paths | Exactly one. | Several, ordered by preference. The best *valid* one is active, and the rest are pre-computed fallbacks. |
+| Validation and liveness | None. If `p2` fails, `fcdd:dd00:103::/48` disappears from IS-IS and the traffic is dropped at `p1`. TI-LFA protects the links *towards* a segment, not the loss of the segment node itself. | The segment list is invalidated when a SID becomes unreachable (or by BFD / performance measurement), and the next candidate path, or the IGP path, takes over. |
+| Reaction to topology change | None. Re-run the tool. | The headend or PCE recomputes dynamic paths automatically. |
+| Service binding | A hand-configured static `uDT46` SID on each PE. | The BGP-advertised service SID (exactly what RED/BLUE use today) is appended to the policy's segment list. |
+| Steering | A static route, per prefix, per VRF. | Automated steering by BGP color + next-hop, ODN, Binding SID, or per-flow (DSCP) classification. |
+| Path length | At most 6 uSIDs: one carrier, no SRH. | Longer paths via multiple uSID carriers in an SRH, or by stitching policies with Binding SIDs. |
+
+In short, the lab *does* demonstrate SRv6 traffic engineering. What it can't demonstrate in FRR 10.7.1 is SR-TE **as a managed, automated, self-healing service**.
+
+## SRv6 Traffic Engineering: SR Policies, ODN and PCE (Beyond This Lab)
+
+> **Scope note:** this section is context, not a feature of the lab. In FRR 10.7.1, `pathd` (SR-TE policies and PCEP) builds segment lists from **MPLS labels only**: a segment's value is `mpls label`, and there is no SRv6 SID segment type. bgpd's color-based steering (`set sr-te color`) feeds those SR-MPLS policies. There is no SRv6 headend policy, SRv6 Binding SID, SRv6 PCEP or SRv6 ODN. The [explicit-path steering above](#manual-srv6-traffic-engineering-explicit-paths-no-bgp-overlay) is therefore as far as SRv6 TE goes in this lab. Everything below describes a complete SRv6 SR-TE implementation and how it would apply to this topology.
+
+### Anatomy of an SRv6 SR policy
+
+An SR policy (RFC 9256) is a **headend-local** object. The core never learns about it. It is identified by three things:
+
+- **Headend:** the router that imposes the segment list (here, `pe11` or `pe12`).
+- **Color:** a 32-bit number that stands for an *intent*, such as "low latency", "avoid the RED plane" or "disjoint from color 200". The number itself means nothing; the operator's convention gives it meaning.
+- **Endpoint:** the destination, normally the remote PE's loopback (`2001:face::12`).
+
+Each policy has one or more **candidate paths** ordered by **preference**. A candidate path comes from local config, BGP (the SR Policy SAFI), or a PCE (PCEP), and holds one or more weighted **segment lists**. A segment list is either:
+
+- **Explicit:** a fixed list of SIDs, as the pseudo-controller builds.
+- **Dynamic:** "compute me a path to the endpoint with these constraints". The headend (CSPF) or a PCE resolves it to the *minimal* SID list that makes the IGP follow the computed path. A uN SID means "reach this node by IGP shortest path". A uA SID means "leave over this exact link". The SID list only needs a segment wherever the IGP's own choice would diverge from the computed path.
+
+A policy can also be given a **Binding SID** (SRv6 `End.B6.Encaps`). Traffic sent to the BSID is steered into the policy, which lets policies be stitched end to end or invoked by another domain without that domain knowing the path.
+
+**SR-TE vs Flex-Algo.** Both constrain paths, at different granularity, and real networks combine them:
+
+- **Flex-Algo** is *per topology*. Every node computes the constrained path for everyone, there is no per-policy state anywhere, and it scales to any number of services. It can't express per-flow constraints such as bandwidth, cross-headend disjointness or explicit waypoints.
+- **An SR policy** is *per (headend, color, endpoint)*. It can express anything a path-computation engine can solve, at the cost of state on the headend.
+
+A common design is SR policies whose segment lists are built from Flex-Algo SIDs.
+
+### Getting traffic into a policy
+
+Defining a policy is half the job. Something has to decide *which* traffic uses it:
+
+| Mechanism | How it works | Typical use |
+|---|---|---|
+| **Automated steering (AS)** | The egress PE (or a route policy anywhere along the way) attaches a **color extended community** to its BGP service routes. The ingress PE resolves each route not just by next-hop but by `(color, next-hop)`, and lands it on the policy with that color and endpoint. No per-prefix config. | The default for L3VPN, EVPN and global routes |
+| **On-Demand Next-hop (ODN)** | Like AS, but the policy **doesn't have to exist** beforehand. The headend has a per-color *template* ("color 129 = dynamic, affinity include-any BLUE"). When the first route with color 129 and endpoint X arrives, the policy to X is instantiated; when the last one is withdrawn, it is torn down. | Scales SR-TE to large PE meshes without pre-provisioning N² policies |
+| **PCE (stateful, PCEP)** | The headend *delegates* the policy to a PCE (PCC-initiated), or the PCE *creates* it (PCE-initiated). The PCE computes from the network-wide TED, learned over **BGP-LS**, and updates paths as the network changes. SRv6 support in PCEP is RFC 9603. | Bandwidth-aware placement, disjointness across different headends, multi-domain paths, controller-driven optimisation |
+| **BGP SR Policy SAFI** | A controller *pushes* candidate paths (segment lists included) to headends over BGP. | Controller-centric deployments, DC fabrics |
+| **Binding SID** | Any packet arriving with the policy's BSID as its active SID is steered in. | Stitching domains, hiding path detail from upstream nodes |
+| **Per-flow steering** | Classify by DSCP (or other fields) and send flows of the *same* destination onto different policies. | Voice vs bulk to the same PE, slicing by traffic class |
+
+### Worked example on this topology (ODN + PCE)
+
+**Goal:** RED VRF traffic from `pe11` to `pe12` must stay on the **BLUE plane** (`p4–p5–p6`), even though IGP shortest path is the RED plane. This is illustrative, vendor-neutral pseudo-config:
+
+```text
+pe12:  VRF RED export  -> attach color 129 to VPN routes        (route-policy on export)
+pe11:  ODN template color 129
+         dynamic path: metric igp, affinity include-any BLUE
+         computation: pcep (delegate to PCE), fallback local CSPF
+```
+
+1. `pe12` advertises `10.10.2.0/30` with RD `172.16.0.12:10`, RT `65000:10`, **color 129**, and its RED service SID (for example `fcdd:dd00:112:e000::`, `uDT46`). `rr14` reflects it unchanged; BMP on `rr14` would show the color in `ext_communities`.
+2. `pe11` imports the route, sees `(color 129, next-hop 2001:face::12)`, finds no such policy, and **ODN instantiates one** from the template.
+3. The path is computed under the constraint "BLUE links only": `pe11 → p4 → p5 → p6 → pe12`. Then the SID list is minimised against the real IGP:
+   - `pe11 → p5`: IGP shortest is via `p4` (cost 20), so **uN `p5`** is enough.
+   - `p5 → p6`: IGP shortest is **not** the direct link (cost 100). It is `p5–p4–p1–p2–p3–p6` (cost 50, through the RED plane). So the direct link has to be forced with **uA `p5→p6`**.
+   - `p6 → pe12`: direct, so **uN `pe12`** plus the service function.
+4. The route is installed on `pe11` steered into the policy. The outer destination address becomes one uSID carrier:
+
+```text
+fcdd:dd00 | 0106 (uN p5) | e00x (uA p5→p6) | 0112 (uN pe12) | e000 (uDT46 RED on pe12)
+```
+
+That is the same structure the pseudo-controller builds by hand (`fcdd:dd00:105:106:107:112:fe00::` for its BLUE option). The differences: the path is computed rather than picked, it is shorter because uN/uA compression is applied, the service SID comes from BGP rather than a static SID, and nothing per-prefix was configured. If `p5–p6` fails, the PCE (or the headend) recomputes. If no BLUE path exists, the candidate path becomes invalid and the route falls back to the IGP path, or is withheld if the product says "BLUE or nothing".
+
+### What this lab's TED would give a PCE
+
+The [BGP-LS feed](#bgp-ls--ted-analysis) from `rr14` is exactly the input a PCE would use, and it shows both the promise and the current gaps:
+
+- **Present:** every node, every link in both directions, every node's uN SID (SRv6 SID NLRI) and every link's uA SID (End.X), with SID structure. That is enough to compute and **encode** explicit and IGP-metric dynamic paths: the SIDs a PCE must return are all there.
+- **Missing affinities:** FRR doesn't export admin-groups. A PCE can't honour "affinity include-any BLUE" from BGP-LS alone, so the worked example above would need affinities configured on the PCE out of band.
+- **Corrupted metrics are a real hazard.** BGP-LS delivers `p5–p6` as metric 36 instead of 100. A PCE trusting it would believe the direct `p5→p6` link is the IGP shortest path and compress step 3 to `[uN p5, uN p6]`. On the real network, `p5` would then forward toward `p6` through the RED plane (cost 50 < 100). The traffic would silently leave the BLUE plane while the PCE reported the constraint as satisfied. This is why `make ted-report` checks metrics against the LSDB.
+
+### Where SR-TE earns its keep for a service provider
+
+[Network Slicing](#network-slicing-with-srv6-beyond-this-lab) covers the slice-level use cases. These are the ones that specifically need **per-policy** TE rather than Flex-Algo alone:
+
+- **Bandwidth-aware placement.** A PCE places policies against reserved bandwidth (RSVP-TE-like guarantees without RSVP state in the core) and re-optimises as demand shifts. This defers upgrades on hot links.
+- **Disjointness across different headends.** Two PEs serving a dual-homed customer get policies that are guaranteed disjoint end to end. Only a central PCE can see both.
+- **Egress Peer Engineering (BGP-EPE).** Steer traffic to a *specific* peering link or IXP exit using peer SIDs, overriding BGP best-path for cost or performance. BGP-LS already has a `bgp_peer_segment` field for this.
+- **Explicit waypoints / service insertion.** Force a customer through a scrubbing centre, firewall or lawful-intercept point as a SID in the list (the same idea as the pseudo-controller's hand-built path, but automated).
+- **Inter-domain paths.** Stitch policies across IGP domains or ASes with Binding SIDs, without leaking topology between domains.
+- **Low-latency per customer.** When only a few flows need the latency SLA, a delay-metric policy for those colors can be cheaper than a network-wide delay Flex-Algo.
+
 ## Network Slicing with SRv6 (Beyond This Lab)
 
-> **Scope note:** this section is context, not a feature of the lab. FRR 10.7.1 gives this topology one SRv6 locator per node, Flex-Algo 0 only, and no SRv6 SR-TE policies, On-Demand Next-hop (ODN) or color-based automated steering. Everything below describes what a **complete** SRv6 deployment (a full-featured vendor stack, or a future FRR) makes possible, and how it would map onto this topology. The lab already contains several building blocks, called out at the end.
+> **Scope note:** this section is context, not a feature of the lab. FRR 10.7.1 gives this topology one SRv6 locator per node and Flex-Algo 0 only. SRv6 traffic engineering stops at the [hand-built explicit paths](#manual-srv6-traffic-engineering-explicit-paths-no-bgp-overlay), with no SR policies, ODN or color-based steering (see [SRv6 Traffic Engineering](#srv6-traffic-engineering-sr-policies-odn-and-pce-beyond-this-lab) for those mechanics). Everything below describes what a **complete** SRv6 deployment (a full-featured vendor stack, or a future FRR) makes possible, and how it would map onto this topology. The lab already contains several building blocks, called out at the end.
 
 ### What "slicing" means in an SRv6 network
 
@@ -276,7 +379,7 @@ A network slice is a set of services that get a **distinct, enforceable forwardi
 |---|---|---|
 | **Flex-Algo** (RFC 9350) | A separate IGP topology per algorithm. Each node computes its own path using a chosen metric (IGP, TE or min-delay) and link constraints (affinity include/exclude, SRLG exclusion). | IS-IS FAD; one SRv6 **locator per algorithm** per node (RFC 9352) |
 | **SRv6 locator per algo** | The slice *is* an address range. Traffic to `fcdd:dd01:…` is forwarded on Flex-Algo 128's topology by plain LPM, with no state in the core. | IS-IS SRv6 Locator TLV |
-| **SR-TE policy** (RFC 9256) | An explicit or computed segment list, identified by `<headend, color, endpoint>`, for constraints Flex-Algo can't express (bandwidth, disjointness across PEs, explicit waypoints). | Local config, BGP SR Policy SAFI, or PCEP from a PCE |
+| **SR-TE policy** (RFC 9256) | An explicit or computed segment list, identified by `<headend, color, endpoint>`, for constraints Flex-Algo can't express (bandwidth, disjointness across PEs, explicit waypoints). See [SRv6 Traffic Engineering](#srv6-traffic-engineering-sr-policies-odn-and-pce-beyond-this-lab). | Local config, BGP SR Policy SAFI, or PCEP from a PCE |
 | **Color + ODN / automated steering** | A service route carrying color `C` is steered onto the policy or Flex-Algo for `C`. With ODN the policy is instantiated **on demand** when the first colored route arrives, so nothing is pre-provisioned. | BGP color extended community on VPN routes |
 | **PCE + BGP-LS** | A central view (the TED) for computations no single headend can make: end-to-end disjointness, bandwidth reservation, multi-domain paths. | BGP-LS (RFC 9514 for SRv6), PCEP |
 | **TI-LFA per algo** | Sub-50 ms repair **that stays inside the slice**: the backup path obeys the same constraints as the primary. | Local IS-IS computation |
@@ -344,13 +447,13 @@ The lab's core is already *drawn* for slicing: two parallel planes (RED `pe11–
 | Per-node SRv6 locators, uSID f3216, uN / uA / uDT46 SIDs | ✅ | Algo 0 only |
 | Dual-plane topology with affinities flooded in IS-IS | ✅ | `Ext Admin Group` is visible in `show isis database detail`. Only Flex-Algo can act on it. |
 | Locator schema with room for per-algo locators | ✅ | `fcdd:dd0X::/32` per algo, summarisable at `/40` |
-| Explicit-path steering with a hand-built uSID segment list | ✅ | [`srv6_pseudo_controller.py`](scripts/srv6_pseudo_controller.py): a manual stand-in for an SR-TE policy |
+| Explicit-path SR-TE (hand-built uSID segment list, statically steered) | ✅ | [`srv6_pseudo_controller.py`](scripts/srv6_pseudo_controller.py): the data-plane half of an SR policy. See [how it compares](#how-this-compares-to-a-full-sr-te-policy). |
 | TED export for a PCE (BGP-LS with uN/uA SIDs) | ✅ / ⚠️ | No affinities in BGP-LS, and metrics > 63 are corrupted (see [BGP-LS / TED analysis](#bgp-ls--ted-analysis)) |
 | Per-VRF service visibility (BMP) | ✅ | Per-slice SLA reporting would build on the same pipeline |
 | SRv6 Flex-Algo / multiple locators per node | ❌ | Not supported in FRR 10.7.1 |
-| SRv6 SR-TE policies, color, ODN, automated steering | ❌ | |
+| SRv6 SR policies (candidate paths, BSID), color, ODN, automated steering | ❌ | FRR `pathd` is SR-MPLS only |
 | Delay measurement (TWAMP/STAMP) and delay-metric Flex-Algo | ❌ | |
-| SRv6 PCEP / stateful PCE | ❌ | |
+| SRv6 PCEP / stateful PCE | ❌ | The BGP-LS TED a PCE would consume *is* available (with caveats) |
 | Per-slice QoS / NRP | ❌ | Out of scope for a containerlab dataplane |
 
 When FRR closes the SRv6 Flex-Algo gap, the Flex-Algo table in [SRv6 Setup](#srv6-setup) and the mapping above can be implemented directly: add the FADs, add `locator` stanzas per algo under `segment-routing srv6`, and colour the VRF exports. The addressing, affinities and topology are already in place.
