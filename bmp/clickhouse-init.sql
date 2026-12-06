@@ -4,10 +4,11 @@
 --        → Kafka engine tables → materialized views → MergeTree tables → Grafana
 --
 -- BMP speakers (see bmp/README.md for the full matrix):
---   rr14       Adj-RIB-In pre + post policy for ipv4/ipv6 vpn and ipv4 unicast
+--   rr14       Adj-RIB-In pre + post policy for ipv4/ipv6 vpn
 --              (every route each PE advertises, with its SRv6 L3 Service SID)
---   pe11/pe12  Loc-RIB for ipv4/ipv6 vpn + RED/BLUE VRF Loc-RIB (import-vrf-view)
---   bdr13      Loc-RIB for ipv4 unicast (global-table scaffold)
+--   pe11/pe12  Loc-RIB for ipv4/ipv6 vpn + RED/BLUE VRF Loc-RIB (import-vrf-view;
+--              pe11 also GREEN-INTERNET)
+--   bdr13      Loc-RIB for ipv4/ipv6 vpn + GREEN-INTERNET VRF Loc-RIB (DIA)
 --
 -- Topics (gobmp --split-af=true):
 --   gobmp.parsed.peer                 peer up/down
@@ -109,13 +110,13 @@ ORDER BY (router, neighbor);
 
 TRUNCATE TABLE bmp.session_expect;
 INSERT INTO bmp.session_expect VALUES
-  ('rr14',  '2001:face::11', 'pe11',  'ipv4-unicast ipv4-vpn ipv6-vpn'),
+  ('rr14',  '2001:face::11', 'pe11',  'ipv4-vpn ipv6-vpn'),
   ('rr14',  '2001:face::12', 'pe12',  'ipv4-vpn ipv6-vpn'),
-  ('rr14',  '2001:face::13', 'bdr13', 'ipv4-unicast'),
+  ('rr14',  '2001:face::13', 'bdr13', 'ipv4-vpn ipv6-vpn'),
   ('rr14',  '172.28.1.33',   'gobgp', 'link-state'),
-  ('pe11',  '2001:face::14', 'rr14',  'ipv4-unicast ipv4-vpn ipv6-vpn'),
+  ('pe11',  '2001:face::14', 'rr14',  'ipv4-vpn ipv6-vpn'),
   ('pe12',  '2001:face::14', 'rr14',  'ipv4-vpn ipv6-vpn'),
-  ('bdr13', '2001:face::14', 'rr14',  'ipv4-unicast');
+  ('bdr13', '2001:face::14', 'rr14',  'ipv4-vpn ipv6-vpn');
 
 -- L3VPN service design: each PE exports each VRF with this RD/RT, and its
 -- per-VRF SRv6 SID must be carved from that PE's locator.
@@ -136,7 +137,9 @@ INSERT INTO bmp.vrf_expect VALUES
   ('pe11', '2001:face::11', 'RED',  '172.16.0.11:10', 'rt=65000:10', 'fcdd:dd00:111::/48'),
   ('pe11', '2001:face::11', 'BLUE', '172.16.0.11:20', 'rt=65000:20', 'fcdd:dd00:111::/48'),
   ('pe12', '2001:face::12', 'RED',  '172.16.0.12:10', 'rt=65000:10', 'fcdd:dd00:112::/48'),
-  ('pe12', '2001:face::12', 'BLUE', '172.16.0.12:20', 'rt=65000:20', 'fcdd:dd00:112::/48');
+  ('pe12', '2001:face::12', 'BLUE', '172.16.0.12:20', 'rt=65000:20', 'fcdd:dd00:112::/48'),
+  ('pe11', '2001:face::11', 'GREEN-INTERNET', '172.16.0.11:100', 'rt=65000:100', 'fcdd:dd00:111::/48'),
+  ('bdr13', '2001:face::13', 'GREEN-INTERNET', '172.16.0.13:100', 'rt=65000:100', 'fcdd:dd00:113::/48');
 
 -- =============================================================================
 -- PEER (gobmp.parsed.peer)
@@ -394,8 +397,8 @@ GROUP BY pe, vrf, rd, ve.rt, ve.locator;
 
 -- =============================================================================
 -- UNICAST (gobmp.parsed.unicast_prefix_v4 + _v6 → one table)
--- PE VRF Loc-RIBs (table_name RED/BLUE), PE/bdr13 global Loc-RIB, and rr14's
--- ipv4 unicast Adj-RIB-In (global-table scaffold: 10.11.1.0/30, 99.99.99.99/32).
+-- PE/bdr13 VRF Loc-RIBs (table_name RED/BLUE/GREEN-INTERNET) and the (empty)
+-- global Loc-RIB. DIA lives in GREEN-INTERNET, so nothing is in the global table.
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS bmp.gobmp_parsed_unicast

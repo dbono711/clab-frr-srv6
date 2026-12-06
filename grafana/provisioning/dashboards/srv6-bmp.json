@@ -381,7 +381,7 @@
     {
       "type": "stat",
       "title": "Unique service SIDs",
-      "description": "Distinct SRv6 L3 service SIDs (uDT46) advertised for VPN routes. Per-VRF model: expect 4 (2 PEs x RED/BLUE).",
+      "description": "Distinct SRv6 L3 service SIDs (uDT46) advertised for VPN routes. Per-VRF model: expect 6 (pe11/pe12 x RED/BLUE + pe11/bdr13 GREEN-INTERNET).",
       "targets": [
         {
           "datasource": {
@@ -775,7 +775,7 @@
     {
       "type": "table",
       "title": "PE VRF Loc-RIB (import-vrf-view)",
-      "description": "What each PE actually selected into its RED/BLUE VRF tables. Rows with an RT are imported from the remote PE; rows without are local connected routes. IPv6 rows show the remote PE loopback as next-hop; IPv4 rows show 0.0.0.0 because gobmp cannot render an IPv6 (SRv6) next-hop on an IPv4 route.",
+      "description": "What each PE actually selected into its RED/BLUE/GREEN-INTERNET VRF tables. Rows with an RT are imported from the remote PE; rows without are local connected routes. IPv6 rows show the remote PE loopback as next-hop; IPv4 rows show 0.0.0.0 because gobmp cannot render an IPv6 (SRv6) next-hop on an IPv4 route.",
       "targets": [
         {
           "datasource": {
@@ -786,7 +786,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.13.0",
-          "rawSql": "SELECT speaker AS pe, vrf, afi, prefix, nexthop, arrayStringConcat(ext_communities, ' ') AS communities, last_seen\nFROM bmp.unicast_rib WHERE stage = 'loc-rib' AND vrf IN ('RED', 'BLUE')\nORDER BY pe, vrf, afi, prefix\n",
+          "rawSql": "SELECT speaker AS pe, vrf, afi, prefix, nexthop, arrayStringConcat(ext_communities, ' ') AS communities, last_seen\nFROM bmp.unicast_rib WHERE stage = 'loc-rib' AND vrf IN ('RED', 'BLUE', 'GREEN-INTERNET')\nORDER BY pe, vrf, afi, prefix\n",
           "refId": "A"
         }
       ],
@@ -822,8 +822,8 @@
     },
     {
       "type": "table",
-      "title": "Global table (ipv4 unicast scaffold)",
-      "description": "pe11 <-> bdr13 global-table routes (10.11.1.0/30, 99.99.99.99/32): rr14 Adj-RIB-In and PE/bdr13 Loc-RIB. Control-plane only - see README 'Global Table SRv6 Note'.",
+      "title": "DIA: GREEN-INTERNET VRF Loc-RIB",
+      "description": "Internet (DIA) routes in the GREEN-INTERNET VRF on pe11 and bdr13 (10.11.1.0/30, 99.99.99.99/32), with the uDT46 SID each side encapsulates to. See README 'Internet (DIA) Service'.",
       "targets": [
         {
           "datasource": {
@@ -834,7 +834,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.13.0",
-          "rawSql": "SELECT speaker, stage, prefix, from_peer, nexthop, srv6_sid, last_seen\nFROM bmp.unicast_rib WHERE vrf = 'global'\nORDER BY speaker, stage, prefix\n",
+          "rawSql": "SELECT speaker, prefix, nexthop, srv6_sid, arrayStringConcat(ext_communities, ' ') AS communities, last_seen\nFROM bmp.unicast_rib WHERE stage = 'loc-rib' AND vrf = 'GREEN-INTERNET'\nORDER BY speaker, prefix",
           "refId": "A"
         }
       ],

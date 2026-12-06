@@ -12,10 +12,10 @@ All four services are `lab.yml` nodes with fixed mgmt IPs. Routers use `bmp conn
 | Router | `bmp monitor` | Lands in |
 |---|---|---|
 | rr14 | `ipv4 vpn`, `ipv6 vpn`: pre-policy + post-policy | `gobmp_parsed_l3vpn` (stage `pre` / `post`) |
-| rr14 | `ipv4 unicast`: pre-policy + post-policy | `gobmp_parsed_unicast` (`vrf = global`) |
 | pe11, pe12 | `ipv4 vpn`, `ipv6 vpn`: loc-rib | `gobmp_parsed_l3vpn` (stage `loc-rib`) |
-| pe11, pe12 | `ipv4/ipv6 unicast` loc-rib + `bmp import-vrf-view RED` / `BLUE` | `gobmp_parsed_unicast` (`vrf = RED/BLUE/global`) |
-| bdr13 | `ipv4 unicast`: loc-rib | `gobmp_parsed_unicast` (`vrf = global`) |
+| pe11, pe12 | `ipv4/ipv6 unicast` loc-rib + `bmp import-vrf-view RED` / `BLUE` (pe11 also `GREEN-INTERNET`) | `gobmp_parsed_unicast` (`vrf = RED/BLUE/GREEN-INTERNET/global`) |
+| bdr13 | `ipv4 vpn`, `ipv6 vpn`: loc-rib | `gobmp_parsed_l3vpn` (stage `loc-rib`) |
+| bdr13 | `ipv4 unicast` loc-rib + `bmp import-vrf-view GREEN-INTERNET` | `gobmp_parsed_unicast` (`vrf = GREEN-INTERNET/global`) |
 
 Pre-policy on rr14 relies on `neighbor RRV6 soft-reconfiguration inbound` (Adj-RIB-In retained).
 
@@ -32,7 +32,7 @@ Pre-policy on rr14 relies on `neighbor RRV6 soft-reconfiguration inbound` (Adj-R
 | `gobmp_parsed_peer` → `peer_state` | Latest Up/Down per (speaker, neighbor). Loc-RIB pseudo-peers are excluded and listed separately in `locrib_instances`. |
 | `gobmp_parsed_l3vpn` → `l3vpn_rib` | Current VPNv4/VPNv6 routes per speaker and stage: RD, RTs, next-hop, **full SRv6 SID**, behavior. `origin_pe` / `vrf` are joined in from `vrf_expect`. |
 | `srv6_service_check` | One row per PE/VRF at rr14 post-policy, with checks: `rt_ok`, `one_sid_per_vrf`, `sid_in_locator`. |
-| `gobmp_parsed_unicast` → `unicast_rib` | PE VRF Loc-RIBs, the global table, and rr14's ipv4 unicast Adj-RIB-In. |
+| `gobmp_parsed_unicast` → `unicast_rib` | PE/bdr13 VRF Loc-RIBs (RED, BLUE, GREEN-INTERNET) and the global Loc-RIB, which is empty because DIA lives in `GREEN-INTERNET`. |
 | `router_names` / `bmp_name()` | Maps mgmt IP, loopback or router-id to hostname. |
 | `srv6_full_sid()`, `srv6_behavior_name()` | Rebuild the full SID from the transposed label (RFC 9252), and map codepoint 64 to `uDT46`. |
 | `session_expect`, `vrf_expect` | As-built design. **Keep them in sync** with `frr.conf` when sessions or VRFs change. |

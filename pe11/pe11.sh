@@ -37,6 +37,13 @@ ip link add dev BLUE type vrf table 20
 ip link set dev BLUE up
 ip link set dev eth3.20 master BLUE
 
+# GREEN-INTERNET (DIA)
+## Internet-in-a-VRF: c3's untagged port goes straight into the VRF. The global
+## table can't host an SRv6 service in FRR 10.7.1 (see README "Internet (DIA) Service")
+ip link add dev GREEN-INTERNET type vrf table 100
+ip link set dev GREEN-INTERNET up
+ip link set dev eth4 master GREEN-INTERNET
+
 # The Linux kernel resets net.vrf.strict_mode to 0 whenever a
 # new VRF is created or the system restarts, which prevents FRR
 # from installing End.DT4

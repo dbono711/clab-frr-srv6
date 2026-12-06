@@ -119,22 +119,33 @@ The following table documents the intended Flex-Algo-to-locator mapping for futu
 - **Per-VRF SRv6 Service Model**: Each VRF BGP process uses `sid vpn per-vrf export auto`, which allocates one SRv6 VPN service SID per VRF covering both IPv4 and IPv6 address families.
 - **End-to-End Service**: The BGP L3VPN control plane exchanges routes between matching VRFs on the PEs, while SRv6 provides the data plane transport across the network.
 
-### Global Table SRv6 Note
+### Internet (DIA) Service: GREEN-INTERNET VRF
 
-The lab also includes a scaffold for a **global/default-table SRv6 routing** use case between `pe11` and `bdr13`. In this example, `pe11` originates the subnet `10.11.1.0/30` connected to client c3 (on `pe11` `eth4`) in the default table, and `bdr13` originates the simulated Internet loopback `99.99.99.99/32` in the default table. The ipv4 unicast BGP configuration on both routers (reflected by `rr14`) is set up so that FRR allocates SRv6 SIDs for these global-table routes.
+Direct Internet Access between `pe11` and the border router `bdr13` runs as an **Internet-in-a-VRF** service, `GREEN-INTERNET`, carried over SRv6 the same way as RED and BLUE:
 
-In practice, you should be able to observe the expected SRv6 SID allocation and related control-plane state from the configuration on `pe11/frr.conf` and `bdr13/frr.conf`. However, in the current lab environment, **the actual SRv6 service behavior for the 'default' VRF / global table is not functioning end to end**.
+| | `pe11` | `bdr13` |
+|---|---|---|
+| Attachment | `eth4` → client `c3` (untagged), `10.11.1.0/30` | `internet0` dummy, `99.99.99.99/32` (simulated Internet) |
+| Linux VRF | `GREEN-INTERNET`, table `100` | `GREEN-INTERNET`, table `100` |
+| RD / RT | `172.16.0.11:100` / `65000:100` | `172.16.0.13:100` / `65000:100` |
+| Origination | `network 10.11.1.0/30` | `network 99.99.99.99/32` |
+| Service SID | per-VRF uDT46 from `fcdd:dd00:111::/48` | per-VRF uDT46 from `fcdd:dd00:113::/48` |
 
-Stated differently:
+`bdr13` now carries VPNv4/VPNv6 to `rr14` like the PEs, and no router runs the `ipv4 unicast` address family. Table/RD/RT `100` sits outside the range the pseudo-controller allocates (30, 40, …). Verify with:
 
-- **Working**: SRv6-based L3VPN service behavior for routes imported into VRFs such as `RED` and `BLUE`
-- **Not currently working**: SRv6 local service behavior that performs post-decap lookup in the default VRF / global table
+```shell
+docker exec -it clab-frr-srv6-c3 ping -c3 99.99.99.99
+docker exec -it clab-frr-srv6-pe11 ip route show vrf GREEN-INTERNET
+# 99.99.99.99 encap seg6 mode encap.red segs 1 [ fcdd:dd00:113:e000:: ] ...
+```
 
-This limitation was also observed when bypassing BGP-based global SID export and testing with statically configured SIDs and static SRv6 traffic steering. Packets can be steered correctly across the SRv6 underlay from `pe11` toward `bdr13`, but the expected local behavior tied to the default/global table does not complete successfully on `bdr13`.
+#### Why not the global table?
 
-Based on the current zebra/kernel error output, a likely root cause is that FRR's SRv6 local-service install path expects the target routing table to have an associated Linux VRF device. That assumption works for non-default VRFs such as `RED` and `BLUE`, but appears to fail for the global table (`vrf 0`, table `254`), which does not have a corresponding VRF device.
+The intended design is Internet routes in the **global table**, with a global-table SRv6 service SID (`sid export auto` under `address-family ipv4 unicast`). RFC 9252 supports this, and on a complete implementation it should simply work. 
 
-For now, treat the global Internet routing over SRv6 portion of the lab as a **control-plane and SID-allocation demonstration**, rather than a fully functioning default-table SRv6 service dataplane example.
+FRR 10.7.1 can't do it end to end. SID allocation and the BGP advertisement work, but the local service SID (the post-decap lookup) never installs for the default VRF on the egress router. Zebra/kernel errors point at FRR's local-service install path expecting a Linux VRF device for the lookup table. RED and BLUE have one; the global table (`vrf 0`, table `254`) does not.
+
+Moving the Internet into a VRF gives the decap a VRF device, so DIA works today. Internet-in-a-VRF is also a mainstream SP design in its own right. It isolates the Internet table from the infrastructure table, uses the same tooling as every other L3VPN, and is a common intermediate step when migrating a legacy MPLS core to SRv6. Once FRR installs default-table local SIDs, the global-table variant becomes viable again: move `network` and `sid export auto behavior dt46` back under the global `address-family ipv4 unicast` on `pe11` and `bdr13`, and reactivate `ipv4 unicast` towards `rr14`.
 
 ## Manual SRv6 Traffic Engineering: Explicit Paths (No BGP Overlay)
 
@@ -482,13 +493,13 @@ BMP is enabled where it says the most about the SRv6 L3VPN service:
 
 | Speaker | Monitored | Why |
 |---|---|---|
-| `rr14` | ipv4/ipv6 vpn + ipv4 unicast, **pre- and post-policy** Adj-RIB-In | Every route every PE advertises, with its RD, RTs and **SRv6 L3 Service SID** (BGP Prefix-SID, RFC 9252). `soft-reconfiguration inbound` keeps the pre-policy view replayable. |
-| `pe11`, `pe12` | ipv4/ipv6 vpn **Loc-RIB** + RED/BLUE VRF Loc-RIB (`bmp import-vrf-view`) | What each PE actually selected and imported into each VRF. |
-| `bdr13` | ipv4 unicast Loc-RIB | The global-table scaffold (`99.99.99.99/32`, `10.11.1.0/30`). |
+| `rr14` | ipv4/ipv6 vpn, **pre- and post-policy** Adj-RIB-In | Every route every PE advertises, with its RD, RTs and **SRv6 L3 Service SID** (BGP Prefix-SID, RFC 9252). `soft-reconfiguration inbound` keeps the pre-policy view replayable. |
+| `pe11`, `pe12` | ipv4/ipv6 vpn **Loc-RIB** + RED/BLUE VRF Loc-RIB (`bmp import-vrf-view`; pe11 also GREEN-INTERNET) | What each PE actually selected and imported into each VRF. |
+| `bdr13` | ipv4/ipv6 vpn Loc-RIB + GREEN-INTERNET VRF Loc-RIB | The DIA service (`99.99.99.99/32`, `10.11.1.0/30`). |
 
 P routers run no `bgpd`, so there is nothing to monitor there.
 
-The `SRv6 — BGP / BMP` dashboard compares the BMP view with the as-built design held in reference tables (`bmp.session_expect`, `bmp.vrf_expect`). Red tiles are deviations: BGP sessions not Up, and per-PE/VRF service checks (correct RT, exactly one per-VRF SID, SID inside the PE's `/48` locator). It also shows the rr14 VPN RIB with full SIDs, the PE VRF tables, the global table and route churn. FRR transposes the SID function into the label field, and the schema reassembles the full SID (`fcdd:dd00:111:e000::`, as in `show segment-routing srv6 sid`). Schema, topics and gotchas are in [bmp/README.md](bmp/README.md).
+The `SRv6 — BGP / BMP` dashboard compares the BMP view with the as-built design held in reference tables (`bmp.session_expect`, `bmp.vrf_expect`). Red tiles are deviations: BGP sessions not Up, and per-PE/VRF service checks (correct RT, exactly one per-VRF SID, SID inside the PE's `/48` locator). It also shows the rr14 VPN RIB with full SIDs, the PE VRF tables, the GREEN-INTERNET (DIA) table and route churn. FRR transposes the SID function into the label field, and the schema reassembles the full SID (`fcdd:dd00:111:e000::`, as in `show segment-routing srv6 sid`). Schema, topics and gotchas are in [bmp/README.md](bmp/README.md).
 
 ```shell
 make bmp                          # BMP session state on all four speakers

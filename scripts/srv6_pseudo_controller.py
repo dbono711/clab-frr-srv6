@@ -96,12 +96,12 @@ ADJACENCY = {
 MAX_VRF_NAME_LEN = 15
 
 # Resources the base lab already owns. These seed the allocators below so a new
-# service can never be handed a VLAN, table or subnet that RED or BLUE is already
-# using. SID functions need no seed: the base lab's are auto-allocated by FRR from
+# service can never be handed a VLAN, table or subnet that RED, BLUE or
+# GREEN-INTERNET (DIA, pe11 only) is already using. SID functions need no seed: the base lab's are auto-allocated by FRR from
 # a disjoint range (see next_function_id).
 BASE_VLANS = {10, 20}
-BASE_VRFS = {"RED", "BLUE"}
-BASE_TABLES = {10, 20}
+BASE_VRFS = {"RED", "BLUE", "GREEN-INTERNET"}
+BASE_TABLES = {10, 20, 100}
 # Fourth octet of the 10.10.1.x/10.10.2.x /30s used by RED (.0) and BLUE (.4).
 BASE_IPV4_OFFSETS = {0, 4}
 # Subnet IDs of the 2001:c0de:10:X::/64s used by RED (1, 2) and BLUE (3, 4).
