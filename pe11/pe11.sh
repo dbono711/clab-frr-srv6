@@ -12,6 +12,12 @@ ip route del default
 sysctl -w net.ipv6.conf.all.forwarding=1
 # seg6_enabled gates seg6/seg6local processing. Off by default on every boot
 sysctl -w net.ipv6.conf.all.seg6_enabled=1
+# End.DT4/End.DT46 decap SIDs are refused by the kernel ("Strict mode for VRF is
+# disabled") unless net.vrf.strict_mode=1, which is 0 at boot. FRR starts before
+# this script and installs each VRF's SID as soon as the VRF device appears, so
+# this must run BEFORE any VRF is created; set at the end, it races zebra and a
+# lost race leaves the SID uninstalled (Status: Failed) until FRR restarts.
+sysctl -w net.vrf.strict_mode=1
 
 # create SRv6 interface
 ip link add sr0 type dummy
@@ -43,8 +49,3 @@ ip link set dev eth3.20 master BLUE
 ip link add dev GREEN-INTERNET type vrf table 100
 ip link set dev GREEN-INTERNET up
 ip link set dev eth4 master GREEN-INTERNET
-
-# The Linux kernel resets net.vrf.strict_mode to 0 whenever a
-# new VRF is created or the system restarts, which prevents FRR
-# from installing End.DT4
-sysctl -w net.vrf.strict_mode=1
