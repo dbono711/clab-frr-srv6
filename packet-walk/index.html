@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Packet walk · clab-frr-srv6</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Packet walk</h1>
+        <p class="sub">clab-frr-srv6 · life of a packet over SRv6 uSID</p>
+      </div>
+    </div>
+    <label class="scenario-pick">
+      <span>Scenario</span>
+      <select id="scenario"></select>
+    </label>
+    <button id="facts-btn" class="ghost" type="button" title="Values assigned at deploy time (MACs, link-local addresses, ping id), and how to see them on a running lab"></button>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-label="Topology">
+      <svg id="topo" role="img" aria-label="SRv6 core topology with the packet's current position"></svg>
+      <div id="tip" class="tip" hidden></div>
+    </section>
+
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </main>
+
+  <footer class="timeline">
+    <div class="controls">
+      <button id="prev" type="button" aria-label="Previous step (←)">‹</button>
+      <button id="play" type="button" aria-label="Play (space)">▶</button>
+      <button id="next" type="button" aria-label="Next step (→)">›</button>
+    </div>
+    <ol id="steps" class="steps"></ol>
+  </footer>
+
+  <dialog id="facts">
+    <form method="dialog">
+      <header>
+        <h2>Lab-specific values</h2>
+        <button class="ghost" aria-label="Close">✕</button>
+      </header>
+      <p>These are assigned when the lab is deployed, so they change on every reset. The walkthrough shows them as tokens like <span class="fact">‹p1 eth2 MAC›</span>. Run a command below on the lab host to see the real value on your lab.</p>
+      <div id="facts-list"></div>
+    </form>
+  </dialog>
+
+  <!-- Data: topology + deploy-time value tokens are shared; each scenario registers itself. -->
+  <script src="data/topology.js"></script>
+  <script src="data/facts.js"></script>
+  <script src="data/layers.js"></script>
+  <script src="data/scenarios/c1-c2-red-ping.js"></script>
+  <script src="data/scenarios/c3-internet-ping.js"></script>
+  <script src="data/scenarios/c1-c2-te-usid-ping.js"></script>
+  <!-- Add new scenarios here -->
+  <script src="assets/app.js"></script>
+</body>
+</html>

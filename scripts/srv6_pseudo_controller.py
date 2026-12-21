@@ -453,8 +453,9 @@ def linux_pe_commands(service: ServiceDefinition) -> list[str]:
     """Linux plumbing for the new service on a PE; identical on both PEs.
 
     Creates a VLAN subinterface off the client-facing interface, enslaved to a fresh
-    VRF device. strict_mode has to be re-applied because the kernel resets it to 0 whenever a
-    VRF is created, which would otherwise block FRR from installing End.DT4/uDT4.
+    VRF device. The PE init scripts already set strict_mode, and creating a VRF does not
+    reset it; it is re-applied here only as a guard, since without it the kernel refuses
+    the End.DT4/uDT4 SID FRR installs for this VRF.
     """
     return [
         f"ip link add name eth3.{service.vlan_id} link eth3 type vlan id {service.vlan_id}",

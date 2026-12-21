@@ -188,7 +188,7 @@ Select [1-8]:
 
 Answer `--dry-run` (or `y` at the "Dry run only?" prompt) and the tool prints every `ip` and `vtysh` command it would issue, annotated by node, without touching anything. Answer `n` and it applies them to `pe11`, `pe12`, `c1` and `c2` in order.
 
-A first service on a freshly deployed lab, sent down the RED plane and returned over the BLUE plane, resolves like this:
+A first service on a freshly deployed lab, sent down the RED plane and asked to return via `p6,p5,p4`, resolves like this (the return does not actually stay on the BLUE plane; see the note after the shift-and-forward table):
 
 ```text
 === Service Summary ===
@@ -276,6 +276,10 @@ To confirm the control-plane and forwarding state on the PEs themselves, follow 
 docker exec -it clab-frr-srv6-pe11 vtysh -c "show ip route vrf GREEN 10.10.2.8/30 json"
 docker exec -it clab-frr-srv6-pe12 vtysh -c "show segment-routing srv6 sid"
 ```
+
+### Waypoints, Not Links
+
+A uN SID means "reach this node by the IGP shortest path", not "take the link to it". Between two waypoints, IS-IS decides. With the metric-100 links `p2–p5` and `p5–p6`, a path such as `p4,p5,p6` does not stay on the BLUE plane: after `p5` shifts to `0107`, its shortest path to `p6` is `p5–p4–p1–p2–p3–p6` (cost 50), so the packet doubles back through `p4` and crosses the RED plane. The `p5–p6` link carries nothing. The same applies to `p6,p5,p4` in reverse. Pinning a specific link takes a uA (End.X) SID, which every node already advertises (for example `fcdd:dd00:106:e002::/64` is `p5` out of `eth2`), but the pseudo-controller encodes uN SIDs only. The [packet walk](packet-walk/README.md) shows this hop by hop from a live capture.
 
 ### How This Compares to a Full SR-TE Policy
 
@@ -468,6 +472,10 @@ The lab's core is already *drawn* for slicing: two parallel planes (RED `pe11–
 | Per-slice QoS / NRP | ❌ | Out of scope for a containerlab dataplane |
 
 When FRR closes the SRv6 Flex-Algo gap, the Flex-Algo table in [SRv6 Setup](#srv6-setup) and the mapping above can be implemented directly: add the FADs, add `locator` stanzas per algo under `segment-routing srv6`, and colour the VRF exports. The addressing, affinities and topology are already in place.
+
+## Packet Walk
+
+[`packet-walk/`](packet-walk/README.md) is a static "life of a packet" page (open `packet-walk/index.html`, no build). It steps through three pings hop by hop, with the lookup at each node, the headers on the wire and the outer destination drawn as a uSID carrier: c1 → c2 over the RED L3VPN, c3 → the Internet over GREEN-INTERNET, and a pseudo-controller service steered over `p4,p5,p6`. Every hop and TTL was confirmed by a capture on the live lab.
 
 ## Monitoring
 
